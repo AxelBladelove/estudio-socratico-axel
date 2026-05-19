@@ -10,4 +10,5 @@ public interface ISetupStateNode
     Task<SetupNodeResult> ApplyAsync(SetupContext context, SetupNodePlan plan, CancellationToken cancellationToken);
     Task<SetupNodeResult> VerifyAsync(SetupContext context, CancellationToken cancellationToken);
     Task<SetupNodeResult> RepairAsync(SetupContext context, SetupRepairAction repairAction, CancellationToken cancellationToken);
+    Task<SetupNodeResult> UninstallAsync(SetupContext context, CancellationToken cancellationToken);
 }

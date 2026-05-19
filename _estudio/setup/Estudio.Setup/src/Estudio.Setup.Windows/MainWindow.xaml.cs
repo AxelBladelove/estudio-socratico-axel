@@ -38,6 +38,11 @@ public partial class MainWindow : Window
         _exercismValidationTimer.Tick += OnExercismValidationTickAsync;
 
         PrimaryButton.Click += OnPrimaryButtonClickAsync;
+        BackButton.Click += (_, _) =>
+        {
+            _session.GoBack();
+            RefreshButtons();
+        };
         ChangeFolderButton.Click += OnChangeFolderClick;
         OpenGitHubButton.Click += OnOpenGitHubClickAsync;
         ChangeGitHubAccountButton.Click += OnChangeGitHubAccountClickAsync;
@@ -96,7 +101,7 @@ public partial class MainWindow : Window
                         _session.GoToAccounts();
                         break;
                     case WindowsInstallerScreen.Accounts:
-                        await _session.StartInstallationAsync(SetupMode.Install, CancellationToken.None);
+                        await _session.StartInstallationAsync(_session.SelectedMode, CancellationToken.None);
                         break;
                     case WindowsInstallerScreen.Preparing:
                         break;
@@ -128,7 +133,7 @@ public partial class MainWindow : Window
             {
                 if (_session.IsGitHubConnected)
                 {
-                    _session.ConfirmGitHubAccount();
+                    await _session.ChangeGitHubAccountAsync(CancellationToken.None);
                 }
                 else
                 {
@@ -150,36 +155,7 @@ public partial class MainWindow : Window
         await InstallerUiExceptionSupport.TryRunAsync(
             async () =>
             {
-                var switchContext = await _session.GetGitHubAccountSwitchContextAsync(CancellationToken.None);
-                var continueChange = ConfirmationDialogWindow.Show(
-                    this,
-                    "Cambiar cuenta de GitHub",
-                    switchContext.HasMultipleAccounts
-                        ? "Abriré GitHub CLI para que elijas otra cuenta ya conectada. Cuando termines, volveré a comprobar la sesión automáticamente."
-                        : "Abriré GitHub CLI para que cambies la cuenta actual o conectes una distinta. Cuando termines, volveré a comprobar la sesión automáticamente.",
-                    "Continuar",
-                    "Cancelar");
-                if (!continueChange)
-                {
-                    return;
-                }
-
-                if (switchContext.CanSwitchAutomatically)
-                {
-                    await _session.SwitchGitHubAccountAutomaticallyAsync(CancellationToken.None);
-                    RefreshButtons();
-                    return;
-                }
-
-                if (switchContext.HasMultipleAccounts)
-                {
-                    _session.StartGitHubSwitchSelectionInTerminal();
-                }
-                else
-                {
-                    _session.StartGitHubReLoginInTerminal();
-                }
-
+                await _session.ChangeGitHubAccountAsync(CancellationToken.None);
                 RefreshButtons();
             },
             exception => InstallerUiExceptionSupport.CreateUnexpectedFailure(exception),
@@ -265,9 +241,27 @@ public partial class MainWindow : Window
         }
     }
 
+    private void OnModeOptionClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is System.Windows.Controls.Button { DataContext: InstallerModeOption option })
+        {
+            _session.SelectMode(option.Mode);
+            RefreshButtons();
+        }
+    }
+
     private void OnSessionPropertyChanged(object? sender, PropertyChangedEventArgs e)
     {
-        if (e.PropertyName is nameof(WindowsSetupSession.CurrentScreen) or nameof(WindowsSetupSession.HasFailures) or nameof(WindowsSetupSession.CanOpenWorkspace) or nameof(WindowsSetupSession.IsRunning) or nameof(WindowsSetupSession.CanStartInstallation))
+        if (e.PropertyName is nameof(WindowsSetupSession.CurrentScreen)
+            or nameof(WindowsSetupSession.HasFailures)
+            or nameof(WindowsSetupSession.CanOpenWorkspace)
+            or nameof(WindowsSetupSession.IsRunning)
+            or nameof(WindowsSetupSession.CanStartInstallation)
+            or nameof(WindowsSetupSession.SelectedMode)
+            or nameof(WindowsSetupSession.PreparingPrimaryActionText)
+            or nameof(WindowsSetupSession.CanGoBack)
+            or nameof(WindowsSetupSession.BackActionText)
+            or nameof(WindowsSetupSession.SelectedModeActionText))
         {
             Dispatcher.Invoke(RefreshButtons);
         }
@@ -281,6 +275,8 @@ public partial class MainWindow : Window
             WindowsInstallerScreen.Preparing => false,
             _ => true,
         };
+        BackButton.Visibility = _session.CanGoBack ? Visibility.Visible : Visibility.Collapsed;
+        BackButton.Content = _session.BackActionText;
         ChangeFolderButton.Visibility = _session.IsPreparingScreen || _session.IsFinishedScreen ? Visibility.Collapsed : Visibility.Visible;
         RetryButton.Visibility = _session.IsPreparingScreen && _session.HasFailures ? Visibility.Visible : Visibility.Collapsed;
         GuidedHelpButton.Visibility = _session.IsPreparingScreen && _session.HasFailures ? Visibility.Visible : Visibility.Collapsed;
@@ -290,8 +286,8 @@ public partial class MainWindow : Window
         {
             WindowsInstallerScreen.Welcome => "Comenzar",
             WindowsInstallerScreen.QuickReview => "Continuar",
-            WindowsInstallerScreen.Accounts => _session.CanStartInstallation ? "Preparar mi computadora" : "Continúa cuando todo esté listo",
-            WindowsInstallerScreen.Preparing => "Preparando...",
+            WindowsInstallerScreen.Accounts => _session.CanStartInstallation ? _session.SelectedModeActionText : "Continúa cuando todo esté listo",
+            WindowsInstallerScreen.Preparing => _session.PreparingPrimaryActionText,
             WindowsInstallerScreen.Finished => "Abrir Estudio Socrático",
             _ => "Continuar",
         };

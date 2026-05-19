@@ -36,6 +36,7 @@ public sealed class InstallerProgressBlock : INotifyPropertyChanged
             _status = value;
             Notify(nameof(Status));
             Notify(nameof(StatusLabel));
+            Notify(nameof(StatusGlyph));
         }
     }
 
@@ -74,10 +75,20 @@ public sealed class InstallerProgressBlock : INotifyPropertyChanged
         SetupExecutionBlockStatus.Ready => "Listo",
         SetupExecutionBlockStatus.Applied => "Completado",
         SetupExecutionBlockStatus.Repaired => "Reparado",
+        SetupExecutionBlockStatus.Running => "En curso",
         SetupExecutionBlockStatus.Pending => "Pendiente",
         SetupExecutionBlockStatus.Warning => "Atencion",
         SetupExecutionBlockStatus.Failed => "Error",
         _ => "Pendiente",
+    };
+
+    public string StatusGlyph => Status switch
+    {
+        SetupExecutionBlockStatus.Ready or SetupExecutionBlockStatus.Applied or SetupExecutionBlockStatus.Repaired => "✓",
+        SetupExecutionBlockStatus.Running => "•",
+        SetupExecutionBlockStatus.Warning => "!",
+        SetupExecutionBlockStatus.Failed => "×",
+        _ => "·",
     };
 
     public event PropertyChangedEventHandler? PropertyChanged;

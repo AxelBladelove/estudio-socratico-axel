@@ -1,6 +1,5 @@
 using System.Collections.ObjectModel;
 using System.ComponentModel;
-using System.Diagnostics;
 using System.Net.Http;
 using System.Text.Json;
 using Estudio.Setup.Core;
@@ -10,6 +9,12 @@ namespace Estudio.Setup.Windows;
 
 public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateSetupProgressSink
 {
+    private const string GitHubWebLoginArguments = "auth login --web --clipboard --hostname github.com --git-protocol https";
+    private const string GitHubWebLoginDisplayCommand = "gh auth login --web --clipboard --hostname github.com --git-protocol https";
+    private const string GitHubSwitchArguments = "auth switch --hostname github.com";
+    private const string GitHubSwitchDisplayCommand = "gh auth switch --hostname github.com";
+    private const string GitHubLogoutUserDisplayCommandPrefix = "gh auth logout --hostname github.com --user";
+
     private readonly SetupApplicationHost _host;
     private readonly Func<string> _currentDirectoryProvider;
     private readonly Func<ICommandRunner> _commandRunnerFactory;
@@ -18,11 +23,12 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
     private readonly Func<string?> _userProfileProvider;
     private readonly SetupOptions _baselineOptions;
     private readonly Func<SetupOptions, string, string, ICommandRunner, IDesiredStateSetupProgressSink, CancellationToken, Task<DesiredStateSetupRunArtifacts>> _runDesiredStateAsync;
-    private readonly Func<string, string?> _interactiveCommandLauncher;
 
     private SetupLaunchContext? _context;
     private SetupExecutionArtifacts? _lastArtifacts;
     private WindowsInstallerScreen _currentScreen;
+    private SetupMode _selectedMode;
+    private SetupMode _activeRunMode;
     private string _installationFolder;
     private string _selectedFolderMessage;
     private string _githubStatus;
@@ -37,6 +43,7 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
     private bool _isRunning;
     private bool _showTechnicalDetails;
     private bool _isRefreshingAccounts;
+    private bool _isGitHubBusy;
     private bool _isGitHubConnected;
     private bool _gitHubAccountConfirmed;
     private bool _isExercismReady;
@@ -49,7 +56,6 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
         Func<string>? currentDirectoryProvider = null,
         Func<string>? appBaseDirectoryProvider = null,
         Func<ICommandRunner>? commandRunnerFactory = null,
-        Func<string, string?>? interactiveCommandLauncher = null,
         IUriLauncher? uriLauncher = null,
         IVsCodeWorkspaceLauncher? vsCodeWorkspaceLauncher = null,
         Func<string?>? userProfileProvider = null,
@@ -59,12 +65,13 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
         _baselineOptions = baselineOptions ?? new SetupOptions(SetupMode.Verify, Engine: SetupExecutionEngine.DesiredState);
         _currentDirectoryProvider = currentDirectoryProvider ?? (() => Directory.GetCurrentDirectory());
         _commandRunnerFactory = commandRunnerFactory ?? (() => new ProcessCommandRunner());
-        _interactiveCommandLauncher = interactiveCommandLauncher ?? LaunchInteractiveCommand;
         _uriLauncher = uriLauncher ?? new ShellUriLauncher();
         _vsCodeWorkspaceLauncher = vsCodeWorkspaceLauncher ?? new VsCodeWorkspaceLauncher();
         _userProfileProvider = userProfileProvider ?? (() => Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
         _runDesiredStateAsync = runDesiredStateAsync ?? ((options, workspaceRoot, studentAlias, commandRunner, progress, cancellationToken) => new DesiredStateSetupCoordinator().RunAndPersistAsync(options, workspaceRoot, studentAlias, commandRunner, progress, cancellationToken));
         _currentScreen = WindowsInstallerScreen.Welcome;
+        _selectedMode = NormalizeInitialMode(_baselineOptions.Mode);
+        _activeRunMode = _selectedMode;
         _installationFolder = _baselineOptions.WorkspaceRoot ?? ResolveUiDefaultWorkspaceRoot(_userProfileProvider);
         _selectedFolderMessage = string.Empty;
         _githubStatus = "Cuando termines, vuelve aqui. Yo seguire automaticamente.";
@@ -77,19 +84,23 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
         _gitHubActionErrorBody = string.Empty;
         _gitHubActionErrorTechnicalDetails = string.Empty;
         _isGitHubConnected = false;
+        _isGitHubBusy = false;
         _gitHubAccountConfirmed = false;
         _isExercismReady = false;
         _needsExercismTrackActivation = false;
         _lastGitHubRetryAction = GitHubRetryAction.None;
         QuickChecks = new ObservableCollection<InstallerQuickCheck>();
         NavigationSteps = new ObservableCollection<InstallerNavigationStep>();
-        ProgressBlocks = new ObservableCollection<InstallerProgressBlock>(WindowsSetupExperienceMapper.CreateBlocks());
+        ModeOptions = new ObservableCollection<InstallerModeOption>(CreateModeOptions());
+        ProgressBlocks = new ObservableCollection<InstallerProgressBlock>(WindowsSetupExperienceMapper.CreateBlocks(_selectedMode));
+        SelectMode(_selectedMode);
         RefreshQuickChecks();
         RefreshNavigationSteps();
     }
 
     public ObservableCollection<InstallerQuickCheck> QuickChecks { get; }
     public ObservableCollection<InstallerNavigationStep> NavigationSteps { get; }
+    public ObservableCollection<InstallerModeOption> ModeOptions { get; }
     public ObservableCollection<InstallerProgressBlock> ProgressBlocks { get; }
 
     public WindowsInstallerScreen CurrentScreen
@@ -109,6 +120,8 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
             Notify(nameof(IsAccountsScreen));
             Notify(nameof(IsPreparingScreen));
             Notify(nameof(IsFinishedScreen));
+            Notify(nameof(CanGoBack));
+            Notify(nameof(BackActionText));
             RefreshNavigationSteps();
         }
     }
@@ -166,15 +179,16 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
             : $"Estás usando la cuenta @{_gitHubUserName}."
         : "Necesito abrir GitHub para conectar tu cuenta.";
 
-    public string GitHubPrimaryActionText => IsGitHubConnected
-        ? _gitHubAccountConfirmed
-            ? "Cuenta lista"
-            : "Usar esta cuenta"
-        : "Abrir GitHub";
+    public string GitHubPrimaryActionText => _isGitHubBusy
+        ? "Conectando..."
+        : IsGitHubConnected
+            ? "GitHub listo"
+            : "Abrir GitHub";
 
-    public bool IsGitHubPrimaryActionEnabled => !IsRunning && (!IsGitHubConnected || !_gitHubAccountConfirmed);
+    public bool IsGitHubPrimaryActionEnabled => !IsRunning && !_isGitHubBusy && !IsGitHubConnected;
     public bool IsGitHubConnected => _isGitHubConnected;
-    public bool ShowGitHubChangeAccount => IsGitHubConnected;
+    public bool IsGitHubBusy => _isGitHubBusy;
+    public bool ShowGitHubChangeAccount => IsGitHubConnected && !_isGitHubBusy;
     public bool HasGitHubActionError => !string.IsNullOrWhiteSpace(_gitHubActionErrorHeadline);
     public string GitHubActionErrorHeadline => _gitHubActionErrorHeadline;
     public string GitHubActionErrorBody => _gitHubActionErrorBody;
@@ -269,9 +283,13 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
                 return;
             }
 
-            _isRunning = value;
-            Notify(nameof(IsRunning));
-        }
+        _isRunning = value;
+        Notify(nameof(IsRunning));
+        Notify(nameof(PreparingPrimaryActionText));
+        Notify(nameof(CanGoBack));
+        Notify(nameof(BackActionText));
+        Notify(nameof(CanStartInstallation));
+    }
     }
 
     public bool ShowTechnicalDetails
@@ -290,25 +308,47 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
     }
 
     public string TechnicalDetails => string.Join(Environment.NewLine + Environment.NewLine, ProgressBlocks.Where(block => !string.IsNullOrWhiteSpace(block.TechnicalMessage)).Select(block => $"{block.Title}{Environment.NewLine}{block.TechnicalMessage}"));
-    public bool HasFailures => ProgressBlocks.Any(block => block.Status == SetupExecutionBlockStatus.Failed);
+    public bool HasFailures => ProgressBlocks.Any(IsIssueBlock);
     public bool CanOpenWorkspace => _lastArtifacts?.Success == true && _context is not null;
-    public bool CanStartInstallation => IsGitHubConnected && _gitHubAccountConfirmed && IsExercismReady && !IsRunning;
+    public SetupMode SelectedMode => _selectedMode;
+    public SetupMode ActiveRunMode => _activeRunMode;
+    public string SelectedModeActionText => SelectedModeOption?.ActionText ?? "Continuar";
+    public string PreparingPrimaryActionText => IsRunning
+        ? RunningActionText(_activeRunMode)
+        : HasFailures
+            ? IssueActionText(_activeRunMode)
+            : RunningActionText(_activeRunMode);
+    public bool CanGoBack => !IsRunning && CurrentScreen switch
+    {
+        WindowsInstallerScreen.QuickReview => true,
+        WindowsInstallerScreen.Accounts => true,
+        WindowsInstallerScreen.Preparing => HasFailures,
+        _ => false,
+    };
+    public string BackActionText => CurrentScreen == WindowsInstallerScreen.Preparing
+        ? "Volver a modos"
+        : "Atrás";
+    public bool SelectedModeRequiresAccounts => SelectedMode is SetupMode.Install or SetupMode.Update or SetupMode.Reinstall or SetupMode.Repair;
+    public bool CanStartInstallation => !IsRunning && !_isGitHubBusy && (!SelectedModeRequiresAccounts || (IsGitHubConnected && IsExercismReady));
     public string AccountsReadinessMessage => CanStartInstallation
-        ? "Todo está listo para preparar tu computadora."
+        ? SelectedModeRequiresAccounts
+            ? "Todo está listo para preparar tu computadora."
+            : SelectedMode == SetupMode.Uninstall
+                ? "Puedo limpiar las integraciones locales de Estudio sin tocar Git, VS Code, GitHub CLI ni Exercism global."
+                : "Puedo comprobar el estado actual sin pedirte credenciales."
         : !IsGitHubConnected
             ? IsExercismReady
                 ? "Conecta GitHub para continuar."
-                : "Confirma GitHub y Exercism para continuar."
-            : !_gitHubAccountConfirmed
-                ? "Confirma si quieres usar esta cuenta de GitHub."
-                : _needsExercismTrackActivation
-                    ? "Abre Exercism una vez para activar los ejercicios de C y vuelve aquí."
-                    : "Deja Exercism listo para continuar.";
+                : "Conecta GitHub y deja Exercism listo para continuar."
+            : _needsExercismTrackActivation
+                ? "Abre Exercism una vez para activar los ejercicios de C y vuelve aquí."
+                : "Deja Exercism listo para continuar.";
     public bool IsWelcomeScreen => CurrentScreen == WindowsInstallerScreen.Welcome;
     public bool IsQuickReviewScreen => CurrentScreen == WindowsInstallerScreen.QuickReview;
     public bool IsAccountsScreen => CurrentScreen == WindowsInstallerScreen.Accounts;
     public bool IsPreparingScreen => CurrentScreen == WindowsInstallerScreen.Preparing;
     public bool IsFinishedScreen => CurrentScreen == WindowsInstallerScreen.Finished;
+    private InstallerModeOption? SelectedModeOption => ModeOptions.FirstOrDefault(option => option.Mode == SelectedMode);
 
     public event PropertyChangedEventHandler? PropertyChanged;
 
@@ -339,13 +379,31 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
         StatusBody = "Usaremos GitHub para crear tu copia del proyecto y Exercism para preparar tus ejercicios de C.";
     }
 
+    public void GoBack()
+    {
+        if (!CanGoBack)
+        {
+            return;
+        }
+
+        switch (CurrentScreen)
+        {
+            case WindowsInstallerScreen.QuickReview:
+                GoToWelcome();
+                break;
+            case WindowsInstallerScreen.Accounts:
+                GoToReview();
+                break;
+            case WindowsInstallerScreen.Preparing:
+                GoToAccounts();
+                break;
+        }
+    }
+
     public async Task ConnectGitHubAsync(CancellationToken cancellationToken)
     {
         ClearGitHubActionError();
-        _gitHubAccountConfirmed = false;
-        NotifyGitHubState();
-        StartGitHubLoginInTerminal();
-        await Task.CompletedTask;
+        await RunGitHubWebLoginAsync(forceRelogin: false, cancellationToken);
     }
 
     public async Task<GitHubAccountSwitchContext> GetGitHubAccountSwitchContextAsync(CancellationToken cancellationToken)
@@ -374,57 +432,36 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
         ClearGitHubActionError();
         _lastGitHubRetryAction = GitHubRetryAction.SwitchAutomatically;
         var commandRunner = _commandRunnerFactory();
-        _gitHubAccountConfirmed = false;
+        SetGitHubBusy(true);
         NotifyGitHubState();
-
-        var result = await commandRunner.RunAsync("gh", "auth switch --hostname github.com", cancellationToken);
-        if (!result.WasStarted)
+        try
         {
-            SetGitHubActionError(
-                "No pude cambiar la cuenta automáticamente.",
-                "Puedes intentarlo de nuevo o abrir una terminal para elegir otra cuenta.",
-                result.StandardError);
-            return false;
-        }
+            var result = await commandRunner.RunAsync("gh", GitHubSwitchArguments, new CommandExecutionOptions(Timeout: TimeSpan.FromSeconds(30)), cancellationToken);
+            if (!result.WasStarted)
+            {
+                SetGitHubActionError(
+                    "No pude cambiar la cuenta automáticamente.",
+                    "Intentaré abrir el flujo web de GitHub desde la app si reintentas.",
+                    result.StandardError);
+                return false;
+            }
 
-        if (!result.IsSuccess)
+            if (!result.IsSuccess)
+            {
+                SetGitHubActionError(
+                    "No pude cambiar la cuenta automáticamente.",
+                    "Intentaré abrir el flujo web de GitHub desde la app si reintentas.",
+                    FirstNonEmptyLine(result.StandardError, result.StandardOutput, GitHubSwitchDisplayCommand));
+                return false;
+            }
+
+            await RefreshGitHubStatusAsync(cancellationToken);
+            return true;
+        }
+        finally
         {
-            SetGitHubActionError(
-                "No pude cambiar la cuenta automáticamente.",
-                "Puedes intentarlo de nuevo o abrir una terminal para elegir otra cuenta.",
-                FirstNonEmptyLine(result.StandardError, result.StandardOutput));
-            return false;
+            SetGitHubBusy(false);
         }
-
-        await RefreshGitHubStatusAsync(cancellationToken);
-        return true;
-    }
-
-    public bool StartGitHubLoginInTerminal()
-    {
-        return StartGitHubInteractiveFlow(
-            "gh auth login --web --hostname github.com --git-protocol https",
-            "Abrí una terminal para conectar tu cuenta de GitHub. Cuando termines, vuelve aquí y seguiré automáticamente.",
-            GitHubRetryAction.LoginInTerminal);
-    }
-
-    public bool StartGitHubSwitchSelectionInTerminal()
-    {
-        return StartGitHubInteractiveFlow(
-            "gh auth switch --hostname github.com",
-            "Abrí una terminal para que elijas la cuenta de GitHub. Cuando termines, vuelve aquí y la revalidaré automáticamente.",
-            GitHubRetryAction.SwitchInTerminal);
-    }
-
-    public bool StartGitHubReLoginInTerminal()
-    {
-        var logoutCommand = string.IsNullOrWhiteSpace(_gitHubUserName)
-            ? "gh auth logout --hostname github.com"
-            : $"gh auth logout --hostname github.com --user {_gitHubUserName}";
-        return StartGitHubInteractiveFlow(
-            $"{logoutCommand} && gh auth login --web --hostname github.com --git-protocol https",
-            "Abrí una terminal para iniciar sesión con otra cuenta de GitHub. Cuando termines, vuelve aquí y la revalidaré automáticamente.",
-            GitHubRetryAction.ReLoginInTerminal);
     }
 
     public async Task RetryGitHubActionAsync(CancellationToken cancellationToken)
@@ -432,16 +469,16 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
         switch (_lastGitHubRetryAction)
         {
             case GitHubRetryAction.SwitchAutomatically:
-                await SwitchGitHubAccountAutomaticallyAsync(cancellationToken);
+                if (!await SwitchGitHubAccountAutomaticallyAsync(cancellationToken))
+                {
+                    await RunGitHubWebLoginAsync(forceRelogin: true, cancellationToken);
+                }
                 break;
-            case GitHubRetryAction.LoginInTerminal:
-                StartGitHubLoginInTerminal();
+            case GitHubRetryAction.LoginInApp:
+                await RunGitHubWebLoginAsync(forceRelogin: false, cancellationToken);
                 break;
-            case GitHubRetryAction.SwitchInTerminal:
-                StartGitHubSwitchSelectionInTerminal();
-                break;
-            case GitHubRetryAction.ReLoginInTerminal:
-                StartGitHubReLoginInTerminal();
+            case GitHubRetryAction.ReLoginInApp:
+                await RunGitHubWebLoginAsync(forceRelogin: true, cancellationToken);
                 break;
         }
     }
@@ -464,14 +501,44 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
         RefreshQuickChecks();
     }
 
+    public void SelectMode(SetupMode mode)
+    {
+        _selectedMode = NormalizeSelectableMode(mode);
+        foreach (var option in ModeOptions)
+        {
+            option.IsSelected = option.Mode == _selectedMode;
+        }
+
+        Notify(nameof(SelectedMode));
+        Notify(nameof(SelectedModeActionText));
+        Notify(nameof(SelectedModeRequiresAccounts));
+        Notify(nameof(PreparingPrimaryActionText));
+        Notify(nameof(CanStartInstallation));
+        Notify(nameof(AccountsReadinessMessage));
+        RefreshNavigationSteps();
+    }
+
+    public async Task<bool> ChangeGitHubAccountAsync(CancellationToken cancellationToken)
+    {
+        ClearGitHubActionError();
+        var switchContext = await GetGitHubAccountSwitchContextAsync(cancellationToken);
+        if (switchContext.CanSwitchAutomatically && await SwitchGitHubAccountAutomaticallyAsync(cancellationToken))
+        {
+            return true;
+        }
+
+        return await RunGitHubWebLoginAsync(forceRelogin: true, cancellationToken);
+    }
+
     public async Task StartInstallationAsync(SetupMode mode, CancellationToken cancellationToken)
     {
+        SelectMode(mode);
         await RunInstallationAsync(BuildRunOptions(mode), cancellationToken);
     }
 
     public Task RetryFailedAsync(CancellationToken cancellationToken)
     {
-        var failedBlockIds = ProgressBlocks.Where(block => block.Status == SetupExecutionBlockStatus.Failed).Select(block => block.Id).ToArray();
+        var failedBlockIds = ProgressBlocks.Where(IsIssueBlock).Select(block => block.Id).ToArray();
         if (failedBlockIds.Length == 0)
         {
             return Task.CompletedTask;
@@ -482,50 +549,66 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
 
     private async Task RunInstallationAsync(SetupOptions options, CancellationToken cancellationToken)
     {
-        ResetBlocks();
+        _activeRunMode = options.Mode;
+        ResetBlocks(options.Mode);
+        Notify(nameof(ActiveRunMode));
+        Notify(nameof(PreparingPrimaryActionText));
         IsRunning = true;
-        CurrentScreen = WindowsInstallerScreen.Preparing;
-        StatusHeadline = "Preparando herramientas...";
-        StatusBody = "Esto puede tomar algunos minutos. No necesitas abrir terminales ni scripts.";
-
-        Environment.SetEnvironmentVariable(Steps.ExercismCTrackStep.TokenEnvironmentVariable, string.IsNullOrWhiteSpace(ExercismToken) ? null : ExercismToken);
-
-        _context = _host.CreateLaunchContext(options, _currentDirectoryProvider());
-        var artifacts = await _runDesiredStateAsync(
-            _context.Options,
-            _context.WorkspaceRoot,
-            _context.StudentAlias,
-            _context.CommandRunner,
-            this,
-            cancellationToken);
-        _lastArtifacts = SetupExecutionArtifacts.FromDesiredState(artifacts);
-
-        if (_lastArtifacts.Success)
+        try
         {
-            StatusHeadline = "Todo esta listo.";
-            StatusBody = "Puedes empezar con F9 dentro de VS Code.";
-            CurrentScreen = WindowsInstallerScreen.Finished;
-        }
-        else
-        {
-            var failed = ProgressBlocks.FirstOrDefault(block => block.Status == SetupExecutionBlockStatus.Failed);
-            if (failed is not null)
+            CurrentScreen = WindowsInstallerScreen.Preparing;
+            StatusHeadline = RunStartedHeadline(options.Mode);
+            StatusBody = RunStartedBody(options.Mode);
+
+            Environment.SetEnvironmentVariable(Steps.ExercismCTrackStep.TokenEnvironmentVariable, string.IsNullOrWhiteSpace(ExercismToken) ? null : ExercismToken);
+
+            _context = _host.CreateLaunchContext(options, _currentDirectoryProvider());
+            var artifacts = await _runDesiredStateAsync(
+                _context.Options,
+                _context.WorkspaceRoot,
+                _context.StudentAlias,
+                _context.CommandRunner,
+                this,
+                cancellationToken);
+            _lastArtifacts = SetupExecutionArtifacts.FromDesiredState(artifacts);
+
+            if (_lastArtifacts.Success)
             {
-                failed.HumanMessage = WindowsSetupExperienceMapper.HumanFailureMessage(failed);
-                StatusHeadline = failed.HumanMessage;
-                StatusBody = "Puedes reintentar este bloque o abrir una solucion guiada sin salir del instalador.";
+                StatusHeadline = RunSuccessHeadline(options.Mode);
+                StatusBody = RunSuccessBody(options.Mode);
+                CurrentScreen = WindowsInstallerScreen.Finished;
             }
-        }
+            else
+            {
+                var issue = FirstIssueBlock(includePending: true);
+                if (issue is not null)
+                {
+                    if (issue.Status == SetupExecutionBlockStatus.Failed)
+                    {
+                        issue.HumanMessage = WindowsSetupExperienceMapper.HumanFailureMessage(issue);
+                    }
 
-        Notify(nameof(TechnicalDetails));
-        Notify(nameof(HasFailures));
-        Notify(nameof(CanOpenWorkspace));
-        IsRunning = false;
+                    StatusHeadline = issue.HumanMessage;
+                    StatusBody = RunIssueBody(options.Mode, issue.Status);
+                }
+            }
+
+            Notify(nameof(TechnicalDetails));
+            Notify(nameof(HasFailures));
+            Notify(nameof(PreparingPrimaryActionText));
+            Notify(nameof(CanGoBack));
+            Notify(nameof(BackActionText));
+            Notify(nameof(CanOpenWorkspace));
+        }
+        finally
+        {
+            IsRunning = false;
+        }
     }
 
     public void OpenGuidedHelp()
     {
-        var failed = ProgressBlocks.FirstOrDefault(block => block.Status == SetupExecutionBlockStatus.Failed);
+        var failed = FirstIssueBlock(includePending: false);
         var target = failed is null ? null : WindowsSetupExperienceMapper.GuidedHelpUrl(failed);
         if (!string.IsNullOrWhiteSpace(target))
         {
@@ -548,7 +631,7 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
         var selectedBlockId = blockId;
         if (string.IsNullOrWhiteSpace(selectedBlockId))
         {
-            selectedBlockId = ProgressBlocks.FirstOrDefault(block => block.Status == SetupExecutionBlockStatus.Failed)?.Id;
+            selectedBlockId = FirstIssueBlock(includePending: false)?.Id;
         }
 
         return string.IsNullOrWhiteSpace(selectedBlockId) ? null : GuidedSolutionCatalog.ForBlock(selectedBlockId);
@@ -566,7 +649,7 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
 
     public async Task RefreshAccountsAsync(CancellationToken cancellationToken, bool allowExternalGuidance)
     {
-        if (_isRefreshingAccounts || IsRunning)
+        if (_isRefreshingAccounts || IsRunning || _isGitHubBusy)
         {
             return;
         }
@@ -599,17 +682,32 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
 
     public Task ReportAsync(DesiredStateSetupProgressEvent progressEvent, CancellationToken cancellationToken)
     {
-        WindowsSetupExperienceMapper.ApplyProgress(ProgressBlocks, progressEvent);
+        if (progressEvent is DesiredStateRunStarted runStarted)
+        {
+            _activeRunMode = runStarted.Mode;
+            Notify(nameof(ActiveRunMode));
+            Notify(nameof(PreparingPrimaryActionText));
+            RefreshNavigationSteps();
+        }
+
+        WindowsSetupExperienceMapper.ApplyProgress(ProgressBlocks, progressEvent, _activeRunMode);
         if (progressEvent is DesiredStateNodePhaseStarted started)
         {
-            StatusHeadline = ProgressBlocks.First(block => block.Id == started.NodeId).Title;
-            StatusBody = started.Phase == "verify"
-                ? "Probando que todo funcione..."
-                : started.HumanMessage;
+            var block = ProgressBlocks.FirstOrDefault(block => block.Id == started.NodeId);
+            if (block is null)
+            {
+                return Task.CompletedTask;
+            }
+
+            StatusHeadline = block.Title;
+            StatusBody = PhaseStartedBody(_activeRunMode, started.Phase, started.HumanMessage);
         }
 
         Notify(nameof(TechnicalDetails));
         Notify(nameof(HasFailures));
+        Notify(nameof(PreparingPrimaryActionText));
+        Notify(nameof(CanGoBack));
+        Notify(nameof(BackActionText));
         return Task.CompletedTask;
     }
 
@@ -683,12 +781,12 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
         var profile = await commandRunner.RunAsync("gh", "api user", cancellationToken);
         var login = profile.IsSuccess ? TryParseGitHubLogin(profile.StandardOutput) : switchContext.ActiveUserName;
         SetGitHubConnectionState(isConnected: true, userName: login);
+        _gitHubAccountConfirmed = true;
         ClearGitHubActionError();
-        GitHubStatus = _gitHubAccountConfirmed
-            ? string.IsNullOrWhiteSpace(_gitHubUserName)
-                ? "Usaré tu sesión actual para crear tu copia del proyecto."
-                : $"Usaré @{_gitHubUserName} para crear tu copia del proyecto."
-            : "Confirma esta cuenta o cambia a otra si prefieres usar una sesión distinta.";
+        GitHubStatus = string.IsNullOrWhiteSpace(_gitHubUserName)
+            ? "Usaré tu sesión actual para crear tu copia del proyecto."
+            : $"Usaré @{_gitHubUserName} para crear tu copia del proyecto.";
+        NotifyGitHubState();
     }
 
     private async Task<GitHubAccountSwitchContext> GetGitHubAccountSwitchContextAsync(ICommandRunner commandRunner, CancellationToken cancellationToken)
@@ -778,13 +876,165 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
         yield return CreateNavigationStep(1, "Bienvenida", "Elegimos tu carpeta de trabajo.", currentStep);
         yield return CreateNavigationStep(2, "Revisión rápida", "Comprobamos lo básico antes de empezar.", currentStep);
         yield return CreateNavigationStep(3, "Cuentas", "Conectamos GitHub y Exercism.", currentStep);
-        yield return CreateNavigationStep(4, "Preparando herramientas", "Dejo tu entorno listo en VS Code.", currentStep);
+        var toolsStep = ToolsNavigationCopy(CurrentScreen == WindowsInstallerScreen.Preparing ? _activeRunMode : _selectedMode);
+        yield return CreateNavigationStep(4, toolsStep.Title, toolsStep.Description, currentStep);
         yield return CreateNavigationStep(5, "Final", "Abres tu espacio y empiezas a estudiar.", currentStep);
+    }
+
+    private static (string Title, string Description) ToolsNavigationCopy(SetupMode mode)
+    {
+        return mode switch
+        {
+            SetupMode.Verify => ("Verificando herramientas", "Compruebo que todo este listo."),
+            SetupMode.Update => ("Actualizando herramientas", "Traigo mejoras sin rehacer tu setup."),
+            SetupMode.Reinstall => ("Reinstalando herramientas", "Reaplico componentes reparables."),
+            SetupMode.Repair => ("Reparando herramientas", "Arreglo los bloques que fallaron."),
+            SetupMode.Uninstall => ("Limpiando integraciones", "Quito lo local sin tocar tus herramientas globales."),
+            _ => ("Preparando herramientas", "Dejo tu entorno listo en VS Code."),
+        };
+    }
+
+    private static IEnumerable<InstallerModeOption> CreateModeOptions()
+    {
+        yield return new InstallerModeOption(SetupMode.Install, "Instalar", "Primera preparación completa.", "Preparar mi computadora");
+        yield return new InstallerModeOption(SetupMode.Update, "Actualizar", "Traer mejoras sin rehacer todo.", "Actualizar Estudio");
+        yield return new InstallerModeOption(SetupMode.Reinstall, "Reinstalar", "Reaplicar componentes reparables.", "Reinstalar componentes");
+        yield return new InstallerModeOption(SetupMode.Repair, "Reparar", "Arreglar lo que falle.", "Reparar instalación");
+        yield return new InstallerModeOption(SetupMode.Verify, "Verificar", "Comprobar el estado actual.", "Verificar instalación");
+        yield return new InstallerModeOption(SetupMode.Uninstall, "Desinstalar", "Quitar integraciones locales.", "Desinstalar Estudio", isDanger: true);
+    }
+
+    private static SetupMode NormalizeInitialMode(SetupMode mode)
+    {
+        return mode switch
+        {
+            SetupMode.Verify => SetupMode.Install,
+            SetupMode.Package => SetupMode.Install,
+            _ => mode,
+        };
+    }
+
+    private static SetupMode NormalizeSelectableMode(SetupMode mode)
+    {
+        return mode == SetupMode.Package ? SetupMode.Install : mode;
     }
 
     private static InstallerNavigationStep CreateNavigationStep(int number, string title, string description, int currentStep)
     {
         return new InstallerNavigationStep(number, title, description, isActive: currentStep == number, isCompleted: currentStep > number);
+    }
+
+    private InstallerProgressBlock? FirstIssueBlock(bool includePending)
+    {
+        return ProgressBlocks.FirstOrDefault(IsIssueBlock)
+            ?? (includePending
+                ? ProgressBlocks.FirstOrDefault(block => block.Status == SetupExecutionBlockStatus.Pending)
+                : null);
+    }
+
+    private static bool IsIssueBlock(InstallerProgressBlock block)
+    {
+        return block.Status is SetupExecutionBlockStatus.Failed or SetupExecutionBlockStatus.Warning;
+    }
+
+    private static string RunningActionText(SetupMode mode)
+    {
+        return mode switch
+        {
+            SetupMode.Verify => "Verificando...",
+            SetupMode.Update => "Actualizando...",
+            SetupMode.Reinstall => "Reinstalando...",
+            SetupMode.Repair => "Reparando...",
+            SetupMode.Uninstall => "Desinstalando...",
+            _ => "Preparando...",
+        };
+    }
+
+    private static string IssueActionText(SetupMode mode)
+    {
+        return mode switch
+        {
+            SetupMode.Verify => "Verificacion incompleta",
+            SetupMode.Uninstall => "Limpieza incompleta",
+            _ => "Necesita atencion",
+        };
+    }
+
+    private static string RunStartedHeadline(SetupMode mode)
+    {
+        return mode switch
+        {
+            SetupMode.Verify => "Verificando tu instalacion...",
+            SetupMode.Update => "Actualizando Estudio...",
+            SetupMode.Reinstall => "Reinstalando componentes...",
+            SetupMode.Repair => "Reparando bloques pendientes...",
+            SetupMode.Uninstall => "Limpiando integraciones locales...",
+            _ => "Preparando herramientas...",
+        };
+    }
+
+    private static string RunStartedBody(SetupMode mode)
+    {
+        return mode switch
+        {
+            SetupMode.Verify => "Voy a comprobar cada componente sin instalar ni cambiar tu sistema.",
+            SetupMode.Update => "Voy a traer mejoras y mantener tu carpeta de estudio consistente.",
+            SetupMode.Reinstall => "Voy a reaplicar componentes reparables para dejar el entorno coherente.",
+            SetupMode.Repair => "Voy a trabajar solo sobre los bloques que necesitan atencion.",
+            SetupMode.Uninstall => "Voy a quitar integraciones locales de Estudio sin desinstalar Git, VS Code, GitHub CLI ni Exercism global.",
+            _ => "Esto puede tomar algunos minutos. No necesitas abrir terminales ni scripts.",
+        };
+    }
+
+    private static string RunSuccessHeadline(SetupMode mode)
+    {
+        return mode switch
+        {
+            SetupMode.Verify => "Todo quedo verificado.",
+            SetupMode.Update => "Estudio quedo actualizado.",
+            SetupMode.Reinstall => "Los componentes quedaron reinstalados.",
+            SetupMode.Repair => "Los bloques quedaron reparados.",
+            SetupMode.Uninstall => "Las integraciones locales quedaron limpias.",
+            _ => "Todo esta listo.",
+        };
+    }
+
+    private static string RunSuccessBody(SetupMode mode)
+    {
+        return mode switch
+        {
+            SetupMode.Verify => "No encontre problemas en los componentes principales.",
+            SetupMode.Uninstall => "Puedes borrar la carpeta de estudio manualmente si tambien quieres quitar tus archivos locales.",
+            _ => "Puedes empezar con F9 dentro de VS Code.",
+        };
+    }
+
+    private static string RunIssueBody(SetupMode mode, SetupExecutionBlockStatus status)
+    {
+        if (mode == SetupMode.Verify)
+        {
+            return status == SetupExecutionBlockStatus.Warning
+                ? "La verificacion termino, pero este bloque requiere atencion. Abre la solucion guiada o corrige el dato faltante y reintenta."
+                : "La verificacion encontro un error real. Puedes reintentar este bloque o abrir una solucion guiada sin salir del instalador.";
+        }
+
+        return "Puedes reintentar este bloque o abrir una solucion guiada sin salir del instalador.";
+    }
+
+    private static string PhaseStartedBody(SetupMode mode, string phase, string fallback)
+    {
+        if (mode == SetupMode.Verify)
+        {
+            return phase switch
+            {
+                "detect" => "Revisando lo instalado ahora mismo...",
+                "plan" => "Decidiendo si hay algo que reportar...",
+                "verify" => "Probando que todo funcione...",
+                _ => fallback,
+            };
+        }
+
+        return fallback;
     }
 
     private void SetGitHubConnectionState(bool isConnected, string? userName)
@@ -805,24 +1055,118 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
         NotifyGitHubState();
     }
 
-    private bool StartGitHubInteractiveFlow(string command, string statusMessage, GitHubRetryAction retryAction)
+    private void SetGitHubBusy(bool isBusy)
+    {
+        if (_isGitHubBusy == isBusy)
+        {
+            return;
+        }
+
+        _isGitHubBusy = isBusy;
+        NotifyGitHubState();
+    }
+
+    private async Task<bool> RunGitHubWebLoginAsync(bool forceRelogin, CancellationToken cancellationToken)
     {
         ClearGitHubActionError();
-        _lastGitHubRetryAction = retryAction;
-        _gitHubAccountConfirmed = false;
-        NotifyGitHubState();
-
-        var technicalDetails = _interactiveCommandLauncher(BuildInteractiveCommand(command));
-        if (string.IsNullOrWhiteSpace(technicalDetails))
+        _lastGitHubRetryAction = forceRelogin ? GitHubRetryAction.ReLoginInApp : GitHubRetryAction.LoginInApp;
+        SetGitHubBusy(true);
+        GitHubStatus = "Abriré GitHub en tu navegador. Si GitHub pide un código, ya debería estar copiado al portapapeles.";
+        try
         {
-            GitHubStatus = statusMessage;
+            var commandRunner = _commandRunnerFactory();
+            if (forceRelogin)
+            {
+                var loggedOut = await LogOutCurrentGitHubUserAsync(commandRunner, cancellationToken);
+                if (!loggedOut)
+                {
+                    return false;
+                }
+            }
+
+            var loginTask = commandRunner.RunAsync(
+                "gh",
+                GitHubWebLoginArguments,
+                new CommandExecutionOptions(
+                    Timeout: TimeSpan.FromMinutes(5)),
+                cancellationToken);
+
+            // Give gh a moment to generate the device code and copy it to clipboard.
+            // Then open the browser ourselves — CreateNoWindow prevents gh from doing it.
+            var codeDelay = Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
+            if (await Task.WhenAny(loginTask, codeDelay) != loginTask)
+            {
+                _uriLauncher.Open("https://github.com/login/device");
+                GitHubStatus = "Abrí GitHub en tu navegador. Si pide un código, ya debería estar en tu portapapeles (Ctrl+V).";
+            }
+
+            var login = await loginTask;
+            if (!login.WasStarted)
+            {
+                SetGitHubConnectionState(isConnected: false, userName: null);
+                SetGitHubActionError(
+                    "No pude abrir el inicio de sesión de GitHub.",
+                    "GitHub CLI no está disponible todavía. Reintenta después de preparar las herramientas o instala GitHub CLI.",
+                    FirstNonEmptyLine(login.StandardError, GitHubWebLoginDisplayCommand));
+                return false;
+            }
+
+            if (!login.IsSuccess)
+            {
+                SetGitHubConnectionState(isConnected: false, userName: null);
+                SetGitHubActionError(
+                    "No pude completar el inicio de sesión de GitHub.",
+                    "El navegador se abrió, pero GitHub CLI no confirmó la sesión. Reintenta desde aquí cuando quieras.",
+                    FirstNonEmptyLine(login.StandardError, login.StandardOutput));
+                return false;
+            }
+
+            await RefreshGitHubStatusAsync(cancellationToken);
+            return IsGitHubConnected;
+        }
+        finally
+        {
+            SetGitHubBusy(false);
+        }
+    }
+
+    private async Task<bool> LogOutCurrentGitHubUserAsync(ICommandRunner commandRunner, CancellationToken cancellationToken)
+    {
+        var switchContext = await GetGitHubAccountSwitchContextAsync(commandRunner, cancellationToken);
+        var userName = string.IsNullOrWhiteSpace(switchContext.ActiveUserName)
+            ? _gitHubUserName
+            : switchContext.ActiveUserName;
+        var logoutCommand = string.IsNullOrWhiteSpace(userName)
+            ? "auth logout --hostname github.com"
+            : $"auth logout --hostname github.com --user {userName}";
+        var logoutDisplayCommand = string.IsNullOrWhiteSpace(userName)
+            ? "gh auth logout --hostname github.com"
+            : $"{GitHubLogoutUserDisplayCommandPrefix} {userName}";
+        var logout = await commandRunner.RunAsync("gh", logoutCommand, new CommandExecutionOptions(Timeout: TimeSpan.FromSeconds(30)), cancellationToken);
+        if (logout.IsSuccess || !logout.WasStarted)
+        {
+            if (!logout.WasStarted)
+            {
+                SetGitHubActionError(
+                    "No pude cambiar la cuenta de GitHub.",
+                    "GitHub CLI no está disponible para cerrar la sesión actual.",
+                    FirstNonEmptyLine(logout.StandardError, logoutDisplayCommand));
+            }
+
+            return logout.WasStarted;
+        }
+
+        var details = FirstNonEmptyLine(logout.StandardError, logout.StandardOutput);
+        if (details.Contains("not logged in", StringComparison.OrdinalIgnoreCase)
+            || details.Contains("no active account", StringComparison.OrdinalIgnoreCase))
+        {
             return true;
         }
 
         SetGitHubActionError(
-            "No pude abrir GitHub automáticamente.",
-            "Puedes abrir GitHub manualmente o intentar de nuevo.",
-            technicalDetails);
+            "No pude cerrar la sesión actual de GitHub.",
+            "Para cambiar de cuenta necesito que GitHub CLI cierre la sesión activa primero.",
+            details);
         return false;
     }
 
@@ -869,6 +1213,7 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
     private void NotifyGitHubState()
     {
         Notify(nameof(IsGitHubConnected));
+        Notify(nameof(IsGitHubBusy));
         Notify(nameof(GitHubCardTitle));
         Notify(nameof(GitHubCardSubtitle));
         Notify(nameof(GitHubPrimaryActionText));
@@ -991,41 +1336,19 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
         return string.Empty;
     }
 
-    private static string BuildInteractiveCommand(string command)
-    {
-        return $"title Estudio Socrático - GitHub && {command} && echo. && echo Vuelve al instalador cuando termines.";
-    }
-
-    private static string? LaunchInteractiveCommand(string command)
-    {
-        try
-        {
-            Process.Start(new ProcessStartInfo
-            {
-                FileName = "cmd.exe",
-                Arguments = $"/k \"{command}\"",
-                UseShellExecute = true,
-                CreateNoWindow = false,
-                WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
-            });
-            return null;
-        }
-        catch (Exception exception)
-        {
-            return exception.Message;
-        }
-    }
-
-    private void ResetBlocks()
+    private void ResetBlocks(SetupMode mode)
     {
         ProgressBlocks.Clear();
-        foreach (var block in WindowsSetupExperienceMapper.CreateBlocks())
+        foreach (var block in WindowsSetupExperienceMapper.CreateBlocks(mode))
         {
             ProgressBlocks.Add(block);
         }
 
         Notify(nameof(TechnicalDetails));
         Notify(nameof(HasFailures));
+        Notify(nameof(PreparingPrimaryActionText));
+        Notify(nameof(CanGoBack));
+        Notify(nameof(BackActionText));
     }
 
     private void Notify(string propertyName)
@@ -1061,9 +1384,8 @@ public sealed class WindowsSetupSession : INotifyPropertyChanged, IDesiredStateS
     private enum GitHubRetryAction
     {
         None,
-        LoginInTerminal,
+        LoginInApp,
         SwitchAutomatically,
-        SwitchInTerminal,
-        ReLoginInTerminal,
+        ReLoginInApp,
     }
 }

@@ -3,7 +3,7 @@ using Estudio.Setup.Services;
 
 namespace Estudio.Setup.Steps;
 
-public sealed class WingetPackageStep : ISetupStep
+public sealed class WingetPackageStep : ISetupStep, IUninstallSetupStep
 {
     private readonly string _packageId;
     private readonly ICommandRunner _commandRunner;
@@ -50,6 +50,11 @@ public sealed class WingetPackageStep : ISetupStep
     public Task<StepResult> VerifyAsync(SetupContext context, CancellationToken cancellationToken)
     {
         return _toolCheck.VerifyAsync(context, cancellationToken);
+    }
+
+    public Task<StepResult> UninstallAsync(SetupContext context, CancellationToken cancellationToken)
+    {
+        return Task.FromResult(StepResult.Warning($"{Name}: la herramienta global se conserva en el sistema."));
     }
 
     private async Task<StepResult> RunWingetAsync(string verb, SetupContext? context, CancellationToken cancellationToken)

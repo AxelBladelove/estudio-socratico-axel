@@ -3,7 +3,7 @@ using Estudio.Setup.Services;
 
 namespace Estudio.Setup.Steps;
 
-public sealed class Msys2ToolchainStep : ISetupStep
+public sealed class Msys2ToolchainStep : ISetupStep, IUninstallSetupStep
 {
     public const string PacmanPath = @"C:\msys64\usr\bin\pacman.exe";
     public const string Ucrt64Bin = @"C:\msys64\ucrt64\bin";
@@ -81,6 +81,30 @@ public sealed class Msys2ToolchainStep : ISetupStep
         return await _compilerStep.VerifyAsync(context, cancellationToken);
     }
 
+    public Task<StepResult> UninstallAsync(SetupContext context, CancellationToken cancellationToken)
+    {
+        var dbLockPath = @"C:\msys64\var\lib\pacman\db.lck";
+        var cleaned = false;
+        try
+        {
+            if (System.IO.File.Exists(dbLockPath))
+            {
+                System.IO.File.Delete(dbLockPath);
+                cleaned = true;
+            }
+        }
+        catch
+        {
+            // ignorar errores de eliminacion silenciosamente
+        }
+
+        var message = cleaned 
+            ? "MSYS2: se elimino el archivo db.lck bloqueado. El toolchain global se conserva en el sistema."
+            : "MSYS2: el toolchain global se conserva en el sistema.";
+
+        return Task.FromResult(StepResult.Warning(message));
+    }
+
     private async Task<StepResult> RunToolChecksAsync(
         SetupContext context,
         Func<ToolCheckStep, Task<StepResult>> runCheck)
@@ -143,16 +167,17 @@ public sealed class Msys2ToolchainStep : ISetupStep
             var update = await _commandRunner.RunAsync(PacmanPath, "-Syu --noconfirm", cancellationToken);
             if (!update.IsSuccess)
             {
+                var pacmanError = SetupErrorTranslator.TranslatePacmanError(update.ExitCode, update.StandardError, update.StandardOutput);
                 var fallback = await WarningIfToolchainStillVerifiesAsync(
                     context,
-                    $"MSYS2: pacman -Syu fallo. {FirstNonEmptyLine(update.StandardError, update.StandardOutput)}",
+                    $"MSYS2: pacman -Syu fallo. {pacmanError}",
                     cancellationToken);
                 if (fallback is not null)
                 {
                     return fallback;
                 }
 
-                return StepResult.Fail($"MSYS2: pacman -Syu fallo. {FirstNonEmptyLine(update.StandardError, update.StandardOutput)}");
+                return StepResult.Fail($"MSYS2: pacman -Syu fallo. {pacmanError}");
             }
         }
 
@@ -162,16 +187,17 @@ public sealed class Msys2ToolchainStep : ISetupStep
             cancellationToken);
         if (!toolchain.IsSuccess)
         {
+            var pacmanError = SetupErrorTranslator.TranslatePacmanError(toolchain.ExitCode, toolchain.StandardError, toolchain.StandardOutput);
             var fallback = await WarningIfToolchainStillVerifiesAsync(
                 context,
-                $"MSYS2: instalacion del toolchain UCRT64 fallo. {FirstNonEmptyLine(toolchain.StandardError, toolchain.StandardOutput)}",
+                $"MSYS2: instalacion del toolchain UCRT64 fallo. {pacmanError}",
                 cancellationToken);
             if (fallback is not null)
             {
                 return fallback;
             }
 
-            return StepResult.Fail($"MSYS2: instalacion del toolchain UCRT64 fallo. {FirstNonEmptyLine(toolchain.StandardError, toolchain.StandardOutput)}");
+            return StepResult.Fail($"MSYS2: instalacion del toolchain UCRT64 fallo. {pacmanError}");
         }
 
         return StepResult.Ok("MSYS2: toolchain UCRT64 instalado/actualizado.");

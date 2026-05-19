@@ -9,6 +9,7 @@ public sealed class ExercismCTrackStep : ISetupStep
     public const string TokenEnvironmentVariable = "ESTUDIO_EXERCISM_TOKEN";
     public const string TokenUrl = "https://exercism.org/settings/api_cli";
     public const string CTrackUrl = "https://exercism.org/tracks/c";
+    public static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(90);
 
     private readonly ICommandRunner _commandRunner;
     private readonly string _workspacePath;
@@ -110,7 +111,7 @@ public sealed class ExercismCTrackStep : ISetupStep
             }
         }
 
-        var prepared = await _commandRunner.RunAsync("exercism", "prepare", cancellationToken);
+        var prepared = await RunExercismAsync("prepare", cancellationToken);
         if (!prepared.WasStarted)
         {
             return StepResult.Missing("Exercism: CLI no esta disponible para preparar dependencias.");
@@ -118,7 +119,7 @@ public sealed class ExercismCTrackStep : ISetupStep
 
         if (!prepared.IsSuccess)
         {
-            return StepResult.Fail("Exercism: `exercism prepare` no completo correctamente.");
+            return StepResult.Fail($"Exercism: `exercism prepare` no completo correctamente. {FirstNonEmptyLine(SafeOutput(prepared))}");
         }
 
         return await EnsureCTrackAsync(cancellationToken);
@@ -126,10 +127,7 @@ public sealed class ExercismCTrackStep : ISetupStep
 
     private async Task<StepResult> ConfigureTokenAsync(string token, CancellationToken cancellationToken)
     {
-        var result = await _commandRunner.RunAsync(
-            "exercism",
-            $"configure --token {QuoteArgument(token)} --workspace {QuoteArgument(_workspacePath)}",
-            cancellationToken);
+        var result = await RunExercismAsync($"configure --token {QuoteArgument(token)} --workspace {QuoteArgument(_workspacePath)}", cancellationToken);
         if (!result.WasStarted)
         {
             return StepResult.Missing("Exercism: CLI no esta disponible para guardar el token.");
@@ -146,10 +144,7 @@ public sealed class ExercismCTrackStep : ISetupStep
 
     private async Task<StepResult> EnsureCTrackAsync(CancellationToken cancellationToken)
     {
-        var result = await _commandRunner.RunAsync(
-            "exercism",
-            "download --track c --exercise hello-world",
-            cancellationToken);
+        var result = await RunExercismAsync("download --track c --exercise hello-world", cancellationToken);
         if (!result.WasStarted)
         {
             return StepResult.Missing("Exercism: CLI no esta disponible para descargar hello-world.");
@@ -171,7 +166,16 @@ public sealed class ExercismCTrackStep : ISetupStep
 
     private Task<CommandResult> ReadConfigAsync(CancellationToken cancellationToken)
     {
-        return _commandRunner.RunAsync("exercism", "configure --show", cancellationToken);
+        return RunExercismAsync("configure --show", cancellationToken);
+    }
+
+    private Task<CommandResult> RunExercismAsync(string arguments, CancellationToken cancellationToken)
+    {
+        return _commandRunner.RunAsync(
+            "exercism",
+            arguments,
+            new CommandExecutionOptions(Timeout: CommandTimeout),
+            cancellationToken);
     }
 
     private static bool HasConfiguredToken(CommandResult result)

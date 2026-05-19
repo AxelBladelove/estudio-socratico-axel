@@ -34,6 +34,42 @@ public class NonBlockingSetupStepTests
         Assert.All(report.Steps, execution => Assert.True(execution.Result.IsWarning));
     }
 
+    [Fact]
+    public async Task Desired_state_install_keeps_non_blocking_step_failures_as_warnings()
+    {
+        var step = new OptionalStep(
+            detect: StepResult.Missing("Gemini missing"),
+            install: StepResult.Fail("Gemini unavailable"),
+            verify: StepResult.Missing("Gemini still missing"));
+        var node = new OptionalNode(new[] { step });
+        var engine = new DesiredStateSetupEngine(new[] { node });
+
+        var report = await engine.RunAsync(new SetupOptions(SetupMode.Install), CancellationToken.None);
+
+        Assert.True(report.Success);
+        var nodeReport = Assert.Single(report.Nodes);
+        Assert.Equal(SetupNodeStatus.ActionRequired, nodeReport.DetectResult.Status);
+        Assert.Equal(SetupNodeStatus.Ready, nodeReport.ActionResult!.Status);
+        Assert.Equal(SetupNodeStatus.Ready, nodeReport.VerifyResult.Status);
+        Assert.All(
+            nodeReport.VerifyResult.StepExecutions,
+            execution => Assert.True(execution.Result.IsWarning));
+    }
+
+    private sealed class OptionalNode : StepBackedSetupStateNode
+    {
+        public OptionalNode(IEnumerable<ISetupStep> steps)
+            : base("optional-ready", "optional", steps)
+        {
+        }
+
+        protected override string ReadyHumanMessage => "Optional ready.";
+        protected override string PendingHumanMessage => "Optional pending.";
+        protected override string RepairHumanMessage => "Optional repair.";
+        protected override string AppliedHumanMessage => "Optional applied.";
+        protected override string RepairedHumanMessage => "Optional repaired.";
+    }
+
     private sealed class OptionalStep : ISetupStep, INonBlockingSetupStep
     {
         private readonly StepResult _detect;

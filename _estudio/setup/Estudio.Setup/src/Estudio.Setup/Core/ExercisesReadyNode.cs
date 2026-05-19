@@ -44,7 +44,7 @@ public sealed class ExercisesReadyNode : StepBackedSetupStateNode
             new WingetPackageStep("exercism-cli", "Exercism CLI", "Exercism.CLI", "exercism", "version", commandRunner),
             new ExercismCTrackStep(commandRunner),
             new GeminiRuntimeConfigStep(RuntimeConfigPaths.ResolveConfigPath(appDataRoot), geminiRuntimeConfigProvider),
-            new ExerciseCatalogStep(workspaceRoot),
+            new ExerciseCatalogStep(workspaceRoot, AppContext.BaseDirectory),
         };
     }
 }

@@ -354,11 +354,12 @@ if %EXIT_CODE%==0 (
         set "RUNNER_PS1=%RUNTIME_DIR%\run_%TIMESTAMP%.ps1"
         > "%RUN_LOCK_FILE%" echo STARTING
         > "!RUNNER_PS1!" echo $ErrorActionPreference = 'Continue'
+        >> "!RUNNER_PS1!" echo Set-Content -LiteralPath '%RUN_LOCK_FILE%' -Value $PID -NoNewline
         >> "!RUNNER_PS1!" echo $runExitCode = 1
         >> "!RUNNER_PS1!" echo try {
         >> "!RUNNER_PS1!" echo     Set-Location -LiteralPath '%REPO_ROOT%'
-        >> "!RUNNER_PS1!" echo     $program = Start-Process -FilePath '%OUTPUT_LAUNCHER_EXE%' -ArgumentList @^('--run', '%ARCHIVO_EXE%', '--log', '%LOG%'^) -WorkingDirectory '%REPO_ROOT%' -WindowStyle Normal -Wait -PassThru
-        >> "!RUNNER_PS1!" echo     if ^($null -ne $program.ExitCode^) { $runExitCode = $program.ExitCode } else { $runExitCode = 0 }
+        >> "!RUNNER_PS1!" echo     ^& '%OUTPUT_LAUNCHER_EXE%' --run '%ARCHIVO_EXE%' --log '%LOG%'
+        >> "!RUNNER_PS1!" echo     $runExitCode = $LASTEXITCODE
         >> "!RUNNER_PS1!" echo     if ^($runExitCode -ne 0^) { Write-Host "[RUN] El programa devolvio codigo $runExitCode." }
         >> "!RUNNER_PS1!" echo     ^& '%FINALIZE_SCRIPT%' '%REPO_ROOT%' '%ARCHIVO_C%' '%LOG%' '%ERRORES_FILE%' '%GIT_COMMIT_NAME%' '%GIT_COMMIT_EMAIL%' '%COMMIT_MSG%' '%RUN_LOCK_FILE%'
         >> "!RUNNER_PS1!" echo } finally {
@@ -367,10 +368,8 @@ if %EXIT_CODE%==0 (
         >> "!RUNNER_PS1!" echo }
         >> "!RUNNER_PS1!" echo exit $runExitCode
 
-        set "RUNNER_PID="
-        for /f "usebackq delims=" %%P in (`powershell -NoProfile -ExecutionPolicy Bypass -Command "$p=Start-Process -FilePath 'powershell.exe' -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File',$env:RUNNER_PS1) -WindowStyle Hidden -PassThru; $p.Id"`) do set "RUNNER_PID=%%P"
-        if defined RUNNER_PID (
-            > "%RUN_LOCK_FILE%" echo !RUNNER_PID!
+        start "Estudio Socratico - %NOMBRE_BASE%" cmd.exe /c powershell.exe -NoProfile -ExecutionPolicy Bypass -File "!RUNNER_PS1!"
+        if not errorlevel 1 (
             set "DEFER_COMMIT=1"
             echo [OK] Compilacion exitosa -^> Abriendo %NOMBRE_BASE%.exe en ventana externa estilo Code::Blocks...
             echo [RUN] VS Code queda libre; el intento se grabara al cerrar la ventana externa.

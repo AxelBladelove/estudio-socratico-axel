@@ -91,6 +91,7 @@ public sealed class WindowsUiMarkupTests
         Assert.Contains("ItemsSource=\"{Binding NavigationSteps}\"", xaml, StringComparison.Ordinal);
         Assert.Contains("Icon=\"Assets/estudio.png\"", xaml, StringComparison.Ordinal);
         Assert.Contains("ChangeGitHubAccountButton", xaml, StringComparison.Ordinal);
+        Assert.Contains("BackButton", xaml, StringComparison.Ordinal);
         Assert.Contains("Content=\"{Binding GitHubPrimaryActionText}\"", xaml, StringComparison.Ordinal);
         Assert.Contains("Content=\"{Binding ExercismPrimaryActionText}\"", xaml, StringComparison.Ordinal);
         Assert.Contains("ShowExercismTokenInput", xaml, StringComparison.Ordinal);
@@ -100,6 +101,60 @@ public sealed class WindowsUiMarkupTests
         Assert.Contains("Text=\"Estudio Socrático\"", xaml, StringComparison.Ordinal);
         Assert.DoesNotContain("TextTrimming=\"CharacterEllipsis\"", xaml, StringComparison.Ordinal);
         Assert.DoesNotContain("SelectedFolderMessage", xaml, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Main_window_exposes_setup_modes_in_the_visual_flow()
+    {
+        var xaml = File.ReadAllText(MainWindowXamlPath());
+        var sessionCode = File.ReadAllText(SessionStatePath());
+
+        Assert.Contains("ItemsSource=\"{Binding ModeOptions}\"", xaml, StringComparison.Ordinal);
+        Assert.Contains("OnModeOptionClick", xaml, StringComparison.Ordinal);
+        Assert.Contains("GoBack", sessionCode, StringComparison.Ordinal);
+        Assert.Contains("Instalar", sessionCode, StringComparison.Ordinal);
+        Assert.Contains("Actualizar", sessionCode, StringComparison.Ordinal);
+        Assert.Contains("Reinstalar", sessionCode, StringComparison.Ordinal);
+        Assert.Contains("Reparar", sessionCode, StringComparison.Ordinal);
+        Assert.Contains("Verificar", sessionCode, StringComparison.Ordinal);
+        Assert.Contains("Desinstalar", sessionCode, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Main_window_uses_compact_vscode_surfaces_instead_of_oversized_cards()
+    {
+        var xaml = File.ReadAllText(MainWindowXamlPath());
+
+        Assert.Contains("x:Key=\"InstallerCardStyle\"", xaml, StringComparison.Ordinal);
+        Assert.Contains("x:Key=\"StatusPillStyle\"", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("CornerRadius=\"14\"", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("CornerRadius=\"16\"", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("CornerRadius=\"18\"", xaml, StringComparison.Ordinal);
+        Assert.DoesNotContain("CornerRadius=\"20\"", xaml, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Guided_solution_dialog_uses_shared_dark_theme_resources()
+    {
+        var dialogXaml = File.ReadAllText(GuidedSolutionXamlPath());
+        var dialogCodeBehind = File.ReadAllText(GuidedSolutionCodeBehindPath());
+
+        Assert.Contains("Background=\"{StaticResource PanelBackgroundBrush}\"", dialogXaml, StringComparison.Ordinal);
+        Assert.Contains("Style=\"{StaticResource PrimaryButtonStyle}\"", dialogXaml, StringComparison.Ordinal);
+        Assert.Contains("Style=\"{StaticResource SecondaryButtonStyle}\"", dialogXaml, StringComparison.Ordinal);
+        Assert.Contains("WindowsTitleBarStyling.ApplyDarkMode(this)", dialogCodeBehind, StringComparison.Ordinal);
+        Assert.DoesNotContain("#F5F1E8", dialogXaml, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Background=\"White\"", dialogXaml, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void Root_readme_describes_windows_release_installer_as_primary_path()
+    {
+        var readme = File.ReadAllText(RootReadmePath());
+
+        Assert.Contains("Instalar Estudio Socrático.exe", readme, StringComparison.Ordinal);
+        Assert.Contains("release", readme, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Instalador visual Textual", readme, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -132,15 +187,16 @@ public sealed class WindowsUiMarkupTests
         var codeBehind = File.ReadAllText(MainWindowCodeBehindPath());
         var sessionCode = File.ReadAllText(SessionStatePath());
 
-        Assert.Contains("Cambiar cuenta de GitHub", codeBehind, StringComparison.Ordinal);
-        Assert.Contains("_session.SwitchGitHubAccountAutomaticallyAsync", codeBehind, StringComparison.Ordinal);
-        Assert.Contains("_session.StartGitHubSwitchSelectionInTerminal()", codeBehind, StringComparison.Ordinal);
-        Assert.Contains("_session.StartGitHubReLoginInTerminal()", codeBehind, StringComparison.Ordinal);
+        Assert.DoesNotContain("ConfirmationDialogWindow.Show(", codeBehind, StringComparison.Ordinal);
+        Assert.Contains("_session.ChangeGitHubAccountAsync", codeBehind, StringComparison.Ordinal);
         Assert.Contains("_session.RetryGitHubActionAsync", codeBehind, StringComparison.Ordinal);
-        Assert.Equal(1, CountOccurrences(codeBehind, "ConfirmationDialogWindow.Show("));
+        Assert.DoesNotContain("StartGitHubSwitchSelectionInTerminal", codeBehind, StringComparison.Ordinal);
+        Assert.DoesNotContain("StartGitHubReLoginInTerminal", codeBehind, StringComparison.Ordinal);
         Assert.DoesNotContain("--yes", sessionCode, StringComparison.Ordinal);
+        Assert.DoesNotContain("cmd.exe", sessionCode, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("SwitchGitHubAccountAutomaticallyAsync", sessionCode, StringComparison.Ordinal);
         Assert.Contains("gh auth switch --hostname github.com", sessionCode, StringComparison.Ordinal);
-        Assert.Contains("gh auth login --web --hostname github.com --git-protocol https", sessionCode, StringComparison.Ordinal);
+        Assert.Contains("gh auth login --web --clipboard --hostname github.com --git-protocol https", sessionCode, StringComparison.Ordinal);
         Assert.Contains("gh auth logout --hostname github.com --user", sessionCode, StringComparison.Ordinal);
     }
 
@@ -190,9 +246,24 @@ public sealed class WindowsUiMarkupTests
         return Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "Estudio.Setup.Windows", "ConfirmationDialogWindow.xaml.cs"));
     }
 
+    private static string GuidedSolutionXamlPath()
+    {
+        return Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "Estudio.Setup.Windows", "GuidedSolutionWindow.xaml"));
+    }
+
+    private static string GuidedSolutionCodeBehindPath()
+    {
+        return Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "Estudio.Setup.Windows", "GuidedSolutionWindow.xaml.cs"));
+    }
+
     private static string SessionStatePath()
     {
         return Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "Estudio.Setup", "Windows", "WindowsSetupSession.cs"));
+    }
+
+    private static string RootReadmePath()
+    {
+        return Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "..", "..", "..", "README.md"));
     }
 
     [Fact]

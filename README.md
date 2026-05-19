@@ -31,10 +31,12 @@ ayuda a descubrir qué está mal en tu código. El razonamiento siempre es tuyo.
 
 ## Versión 2.0.0
 
-La version 2.0 deja el proyecto listo como base limpia para empezar desde cero:
+La versión 2.0 cumple una promesa sencilla: descargas el release, abres el
+instalador y al cerrarlo tienes un entorno de C listo para estudiar en VS Code.
 
-- **Instalador visual Textual** como entrada principal, con progreso, log,
-  botones, flechas, reintentos y cambio de cuenta GitHub.
+- **Instalador Windows nativo** como entrada principal del release, publicado
+  como `Instalar Estudio Socrático.exe`, con revisión inicial, cuentas, progreso
+  humano, reintentos y soluciones guiadas.
 - **Backend self-contained en C#** para instalar, actualizar, reinstalar,
   desinstalar, verificar y empaquetar sin depender de Python en la PC del
   estudiante.
@@ -73,24 +75,30 @@ Cuando aprendes C, los errores no siempre son fáciles de entender:
 
 ## Instalación
 
-### Primera vez
+### Primera vez desde un release
 
 ```
-1. Descarga o clona este repositorio
-2. Abre la carpeta del proyecto
-3. Haz doble clic en:
+1. Abre la página de Releases de este repositorio
+2. Descarga el ZIP más reciente de Windows
+3. Extrae el ZIP en una carpeta temporal
+4. Haz doble clic en:
 ```
+
+```text
+Instalar Estudio Socrático.exe
+```
+
+Se abre el instalador visual de Estudio Socrático. Primero revisa lo básico,
+después conecta GitHub y Exercism, y finalmente crea tu carpeta real de estudio
+fuera del ZIP. Cuando cierres el instalador, solo queda abrir VS Code y empezar.
+
+Si estás desarrollando dentro del repositorio, usa el wrapper local:
 
 ```bat
 Estudio.Setup.cmd
 ```
 
-Se abre el instalador visual de Estudio Socratico. Lo primero que hace es una
-verificacion automatica de lo que ya tienes y de lo que falta. Desde esa misma
-pantalla eliges si quieres instalar, actualizar, reinstalar, desinstalar o
-volver a verificar.
-
-Si ya habias usado el instalador antes, la TUI precarga lo que pueda resolver
+Si ya habías usado el instalador antes, la app precarga lo que pueda resolver
 sin preguntarte otra vez:
 
 - **Tu alias local** — si `.estudio_usuario`, `ESTUDIO_USUARIO` o la
@@ -98,7 +106,7 @@ sin preguntarte otra vez:
 - **Iniciar sesión en GitHub** — para vincular tus commits.
 - **Token de Exercism** — si la PC ya lo tiene guardado, aparece precargado; si
   no, puedes copiarlo desde `https://exercism.org/settings/api_cli` y pegarlo en
-  la TUI.
+  el instalador.
 
 Al terminar quedan listos:
 - ✅ El atajo <kbd>F9</kbd> para compilar
@@ -419,7 +427,7 @@ El instalador muestra este enlace:
 https://exercism.org/settings/api_cli
 ```
 
-Copia tu token, pegalo en el campo `Exercism Token` de la TUI y usa
+Copia tu token, pégalo en el campo `Exercism Token` del instalador y usa
 `Fallidos` si la instalacion ya habia avanzado. El token **no se guarda** en el
 repositorio.
 

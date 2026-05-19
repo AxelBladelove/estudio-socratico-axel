@@ -56,7 +56,7 @@ public static class DefaultSetupSteps
             new GeminiRuntimeConfigStep(
                 RuntimeConfigPaths.ResolveConfigPath(appDataRoot),
                 geminiRuntimeConfigProvider),
-            new ExerciseCatalogStep(resolvedWorkspaceRoot),
+            new ExerciseCatalogStep(resolvedWorkspaceRoot, setupRoot),
         };
     }
 }

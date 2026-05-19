@@ -64,6 +64,8 @@ public sealed class VsixPackageStep : ISetupStep
             return StepResult.Missing($"VSIX: no existe el proyecto de extension en {sourceDirectory}.");
         }
 
+        SterilizeExtensionDirectory(sourceDirectory);
+
         var ci = await _commandRunner.RunAsync("npm", $"ci --prefix {Quote(sourceDirectory)}", cancellationToken);
         if (!ci.WasStarted)
         {
@@ -113,5 +115,74 @@ public sealed class VsixPackageStep : ISetupStep
         }
 
         return string.Empty;
+    }
+
+    private void SterilizeExtensionDirectory(string sourceDirectory)
+    {
+        if (!Directory.Exists(sourceDirectory))
+        {
+            return;
+        }
+
+        foreach (var file in Directory.EnumerateFiles(sourceDirectory, "*.vsix", SearchOption.AllDirectories))
+        {
+            try
+            {
+                File.Delete(file);
+            }
+            catch
+            {
+                // Silenciosamente ignorar errores
+            }
+        }
+
+        var buildDirs = new[] { "out", "dist", "bin", "obj" };
+        foreach (var dirName in buildDirs)
+        {
+            var dirPath = Path.Combine(sourceDirectory, dirName);
+            if (Directory.Exists(dirPath))
+            {
+                try
+                {
+                    Directory.Delete(dirPath, recursive: true);
+                }
+                catch
+                {
+                    // Silenciosamente ignorar errores
+                }
+            }
+        }
+
+        foreach (var dir in Directory.EnumerateDirectories(sourceDirectory, "*", SearchOption.TopDirectoryOnly))
+        {
+            var name = Path.GetFileName(dir).ToLowerInvariant();
+            if (name.Contains("exercise") || name.Contains("temp") || name.Contains("log"))
+            {
+                try
+                {
+                    Directory.Delete(dir, recursive: true);
+                }
+                catch
+                {
+                    // Silenciosamente ignorar errores
+                }
+            }
+        }
+
+        foreach (var file in Directory.EnumerateFiles(sourceDirectory, "*", SearchOption.TopDirectoryOnly))
+        {
+            var name = Path.GetFileName(file).ToLowerInvariant();
+            if (name.Contains("log") || name.EndsWith(".log") || name.EndsWith(".tmp"))
+            {
+                try
+                {
+                    File.Delete(file);
+                }
+                catch
+                {
+                    // Silenciosamente ignorar errores
+                }
+            }
+        }
     }
 }

@@ -18,6 +18,8 @@ public sealed class SetupEngine
             ? await RunVerifyAsync(options, cancellationToken)
             : options.Mode == SetupMode.Uninstall
                 ? await RunUninstallAsync(options, cancellationToken)
+            : options.Mode == SetupMode.Reinstall
+                ? await RunReinstallAsync(options, cancellationToken)
             : await RunMutationAsync(options, cancellationToken);
         await _progress.ReportAsync(new SetupRunFinished(report), cancellationToken);
         return report;
@@ -29,7 +31,7 @@ public sealed class SetupEngine
         var executions = new List<StepExecution>();
         var lastSuccessfulStep = "start";
 
-        foreach (var step in SelectedSteps(options))
+        foreach (var step in SelectedSteps(options, reverseOverride: false))
         {
             var detect = await RunPhaseAsync(step, "detect", step.DetectAsync, context, cancellationToken);
             detect = ConvertNonBlockingFailure(step, detect);
@@ -118,7 +120,7 @@ public sealed class SetupEngine
         var lastSuccessfulStep = "start";
         var success = true;
 
-        foreach (var step in SelectedSteps(options))
+        foreach (var step in SelectedSteps(options, reverseOverride: false))
         {
             var detect = await RunPhaseAsync(step, "detect", step.DetectAsync, context, cancellationToken);
             detect = ConvertNonBlockingFailure(step, detect);
@@ -147,15 +149,22 @@ public sealed class SetupEngine
         return success ? SetupReport.Passed(executions) : SetupReport.Failed(lastSuccessfulStep, executions);
     }
 
-    private IEnumerable<ISetupStep> SelectedSteps(SetupOptions options)
+    private IEnumerable<ISetupStep> SelectedSteps(SetupOptions options, bool? reverseOverride = null)
     {
-        if (options.OnlyStepIds is not { Count: > 0 })
+        IEnumerable<ISetupStep> steps = _steps;
+        if (options.OnlyStepIds is { Count: > 0 })
         {
-            return _steps;
+            var selected = new HashSet<string>(options.OnlyStepIds, StringComparer.OrdinalIgnoreCase);
+            steps = _steps.Where(step => selected.Contains(step.Id));
         }
 
-        var selected = new HashSet<string>(options.OnlyStepIds, StringComparer.OrdinalIgnoreCase);
-        return _steps.Where(step => selected.Contains(step.Id));
+        bool reverse = reverseOverride ?? (options.Mode is SetupMode.Uninstall or SetupMode.Reinstall);
+        if (reverse)
+        {
+            return steps.Reverse();
+        }
+
+        return steps;
     }
 
     private static StepExecution ConvertNonBlockingFailure(ISetupStep step, StepExecution execution)
@@ -216,5 +225,23 @@ public sealed class SetupEngine
 
         await _progress.ReportAsync(new SetupPhaseFinished(execution), cancellationToken);
         return execution;
+    }
+
+    private async Task<SetupReport> RunReinstallAsync(SetupOptions options, CancellationToken cancellationToken)
+    {
+        var uninstallOptions = options with { Mode = SetupMode.Uninstall };
+        var uninstallReport = await RunUninstallAsync(uninstallOptions, cancellationToken);
+        if (!uninstallReport.Success)
+        {
+            return uninstallReport;
+        }
+
+        var installReport = await RunMutationAsync(options, cancellationToken);
+
+        var combinedSteps = new List<StepExecution>();
+        combinedSteps.AddRange(uninstallReport.Steps);
+        combinedSteps.AddRange(installReport.Steps);
+
+        return new SetupReport(installReport.Success, installReport.LastSuccessfulStep, combinedSteps);
     }
 }

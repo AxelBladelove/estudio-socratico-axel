@@ -16,6 +16,8 @@
         <Color x:Key="AccentHoverColor">#FF2B7DA3</Color>
         <Color x:Key="AccentPressedColor">#FF246B8A</Color>
         <Color x:Key="FocusBorderColor">#B33994BC</Color>
+        <Color x:Key="AccentSelectionColor">#263994BC</Color>
+        <Color x:Key="ToolbarHoverColor">#18FFFFFF</Color>
         <Color x:Key="HoverColor">#0DFFFFFF</Color>
         <Color x:Key="ScrollBarThumbColor">#33838485</Color>
         <Color x:Key="ScrollBarThumbHoverColor">#66838485</Color>
@@ -41,6 +43,8 @@
         <SolidColorBrush x:Key="AccentHoverBrush" Color="{StaticResource AccentHoverColor}" />
         <SolidColorBrush x:Key="AccentPressedBrush" Color="{StaticResource AccentPressedColor}" />
         <SolidColorBrush x:Key="FocusBorderBrush" Color="{StaticResource FocusBorderColor}" />
+        <SolidColorBrush x:Key="AccentSelectionBrush" Color="{StaticResource AccentSelectionColor}" />
+        <SolidColorBrush x:Key="ToolbarHoverBrush" Color="{StaticResource ToolbarHoverColor}" />
         <SolidColorBrush x:Key="HoverBrush" Color="{StaticResource HoverColor}" />
         <SolidColorBrush x:Key="ScrollBarThumbBrush" Color="{StaticResource ScrollBarThumbColor}" />
         <SolidColorBrush x:Key="ScrollBarThumbHoverBrush" Color="{StaticResource ScrollBarThumbHoverColor}" />

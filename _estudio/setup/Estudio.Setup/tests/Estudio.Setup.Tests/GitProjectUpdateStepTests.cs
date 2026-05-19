@@ -11,6 +11,7 @@ public class GitProjectUpdateStepTests
     {
         var runner = new QueueCommandRunner(
             CommandResult.Success("fetched"),
+            CommandResult.Success("abc123"),
             CommandResult.Success("merged"),
             CommandResult.Success("pushed"));
         var step = new GitProjectUpdateStep(runner);
@@ -19,8 +20,28 @@ public class GitProjectUpdateStepTests
 
         Assert.True(result.Success);
         Assert.Equal(("git", "fetch upstream"), runner.Calls[0]);
-        Assert.Equal(("git", "merge upstream/main"), runner.Calls[1]);
-        Assert.Equal(("git", "push origin main"), runner.Calls[2]);
+        Assert.Equal(("git", "rev-parse --verify HEAD"), runner.Calls[1]);
+        Assert.Equal(("git", "merge upstream/main"), runner.Calls[2]);
+        Assert.Equal(("git", "push origin main"), runner.Calls[3]);
+    }
+
+    [Fact]
+    public async Task InstallAsync_seeds_empty_work_repository_from_upstream_main()
+    {
+        var runner = new QueueCommandRunner(
+            CommandResult.Success("fetched"),
+            CommandResult.Failure(128, string.Empty, "fatal: Needed a single revision"),
+            CommandResult.Success("checked out"),
+            CommandResult.Success("pushed"));
+        var step = new GitProjectUpdateStep(runner);
+
+        var result = await step.InstallAsync(new SetupContext(new SetupOptions(SetupMode.Install)), CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Equal(("git", "fetch upstream"), runner.Calls[0]);
+        Assert.Equal(("git", "rev-parse --verify HEAD"), runner.Calls[1]);
+        Assert.Equal(("git", "checkout -B main upstream/main"), runner.Calls[2]);
+        Assert.Equal(("git", "push origin main"), runner.Calls[3]);
     }
 
     [Fact]
@@ -28,6 +49,7 @@ public class GitProjectUpdateStepTests
     {
         var runner = new QueueCommandRunner(
             CommandResult.Success("fetched"),
+            CommandResult.Success("abc123"),
             CommandResult.Failure(1, string.Empty, "CONFLICT"));
         var step = new GitProjectUpdateStep(runner);
 
@@ -35,7 +57,7 @@ public class GitProjectUpdateStepTests
 
         Assert.False(result.Success);
         Assert.Contains("merge", result.Message);
-        Assert.Equal(2, runner.Calls.Count);
+        Assert.Equal(3, runner.Calls.Count);
     }
 
     [Fact]
@@ -43,6 +65,7 @@ public class GitProjectUpdateStepTests
     {
         var runner = new QueueCommandRunner(
             CommandResult.Success("fetched"),
+            CommandResult.Success("abc123"),
             CommandResult.Success("merged"),
             CommandResult.Failure(1, string.Empty, "remote: This repository was archived so it is read-only."));
         var step = new GitProjectUpdateStep(runner);
@@ -52,7 +75,7 @@ public class GitProjectUpdateStepTests
         Assert.True(result.Success);
         Assert.True(result.IsWarning);
         Assert.Contains("solo lectura", result.Message);
-        Assert.Equal(3, runner.Calls.Count);
+        Assert.Equal(4, runner.Calls.Count);
     }
 
     [Fact]

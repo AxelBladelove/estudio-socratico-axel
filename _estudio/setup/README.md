@@ -33,15 +33,15 @@ automatico y luego te deja elegir `Instalar`, `Actualizar`, `Reinstalar`,
 
 ## Cambio De Identidad
 
-Desde la TUI:
+Desde la UI Windows:
 
-- `Cambiar GitHub` fuerza `gh auth logout` + `gh auth login --web`, vuelve a
-  resolver el usuario autenticado y repara fork/remotes con esa cuenta.
+- `Cambiar GitHub` abre el flujo seguro de GitHub CLI, vuelve a resolver el
+  usuario autenticado y repara fork/remotes con esa cuenta.
 - `Aplicar alias` usa el valor escrito en el campo `Alias`, intenta renombrar
   el fork `estudio-socratico-<alias-viejo>` a `estudio-socratico-<alias-nuevo>`
   cuando existe y luego actualiza `.estudio_usuario`.
-- Si `.estudio_usuario`, `ESTUDIO_USUARIO`, Git local o la configuracion global
-  de Exercism ya existen, la TUI precarga alias y token automaticamente.
+- Si `.estudio_usuario`, `ESTUDIO_USUARIO`, Git local o la configuración global
+  de Exercism ya existen, la UI precarga alias y token automáticamente.
 
 Desde CLI:
 
@@ -87,11 +87,11 @@ GitHub CLI, VS Code, Node, PowerShell ni MSYS2.
 - empaca e instala la extension local de ejercicios;
 - configura `F9` para compilar desde VS Code.
 - si falta un token o clave, muestra el enlace correcto, permite abrirlo y pega
-  el valor dentro de la misma TUI.
+  el valor dentro de la misma UI.
 
 ## Exercism
 
-El setup no guarda tokens en el repo. La TUI muestra el enlace oficial:
+El setup no guarda tokens en el repo. La UI muestra el enlace oficial:
 
 ```text
 https://exercism.org/settings/api_cli
@@ -110,7 +110,7 @@ Si Exercism responde que la cuenta aun no esta unida al track C, el setup abre:
 https://exercism.org/tracks/c
 ```
 
-Despues de pulsar `Join the C Track` en la web, usa `Fallidos` en la TUI para
+Después de pulsar `Join the C Track` en la web, usa `Fallidos` en la UI para
 continuar desde ese punto.
 
 Para traducir README al importar ejercicios, el backend usa primero la clave

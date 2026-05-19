@@ -1,17 +1,17 @@
-# Release Candidate QA 2.0.0-rc1
+# Release Candidate QA 2.0
 
 Este documento es la checklist humana para validar el release candidate local desde el ZIP limpio hasta VS Code con F9.
 
 ## Preparacion previa
 
-1. Usa el ZIP local `publish\release\EstudioSocratico-2.0.0-rc1-win-x64.zip`.
+1. Usa el ZIP local más reciente en `publish\release\EstudioSocratico-<version>-win-x64.zip`.
 2. Ejecuta la prueba en una carpeta temporal limpia.
 3. Ten listas una cuenta real de GitHub y una cuenta real de Exercism.
 4. Si vas a validar el fork y los remotes, prepara tambien la URL del repo oficial esperado.
 
 ## Comprobacion del ZIP
 
-1. Extraer `EstudioSocratico-2.0.0-rc1-win-x64.zip` en carpeta temporal.
+1. Extraer `EstudioSocratico-<version>-win-x64.zip` en carpeta temporal.
 2. Confirmar que la raiz visible tenga solo:
    - `Instalar Estudio Socrático.exe`
    - `README.txt`

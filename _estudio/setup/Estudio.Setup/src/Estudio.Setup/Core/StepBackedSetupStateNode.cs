@@ -41,6 +41,24 @@ public abstract class StepBackedSetupStateNode : ISetupStateNode
                 RepairActions: new[] { reinstallRepair }));
         }
 
+        if (context.Options.Mode == SetupMode.Update
+            && status is SetupNodeStatus.Ready or SetupNodeStatus.ActionRequired
+            && _steps.Count > 0)
+        {
+            var updateActions = _steps
+                .Select(step => new SetupPlannedAction(step.Id, UpdatePhaseFor(step, detectedState)))
+                .ToArray();
+            return Task.FromResult(new SetupNodePlan(
+                Id,
+                Name,
+                status,
+                $"Voy a actualizar {Name.ToLowerInvariant()}.",
+                $"{Id}: update over {string.Join(", ", _steps.Select(step => step.Id))}",
+                RequiresChanges: true,
+                ApplyActions: updateActions,
+                RepairActions: Array.Empty<SetupRepairAction>()));
+        }
+
         if (status == SetupNodeStatus.Ready)
         {
             return Task.FromResult(new SetupNodePlan(
@@ -85,7 +103,7 @@ public abstract class StepBackedSetupStateNode : ISetupStateNode
         {
             var step = FindStep(action.StepId);
             var result = await RunMutationAsync(step, action.Phase, context, cancellationToken);
-            executions.Add(new StepExecution(step.Id, action.Phase, result));
+            executions.Add(ConvertNonBlockingFailure(step, new StepExecution(step.Id, action.Phase, result)));
         }
 
         return BuildMutationResult(executions, AppliedHumanMessage);
@@ -100,11 +118,13 @@ public abstract class StepBackedSetupStateNode : ISetupStateNode
     public async Task<SetupNodeResult> RepairAsync(SetupContext context, SetupRepairAction repairAction, CancellationToken cancellationToken)
     {
         var detected = await DetectAsync(context, cancellationToken);
-        var targetSteps = detected.StepExecutions
-            .Where(execution => execution.Result.IsWarning || !execution.Result.Success)
-            .Select(execution => FindStep(execution.StepId))
-            .DistinctBy(step => step.Id)
-            .ToArray();
+        var targetSteps = context.Options.Mode == SetupMode.Reinstall
+            ? _steps.ToArray()
+            : detected.StepExecutions
+                .Where(execution => execution.Result.IsWarning || !execution.Result.Success)
+                .Select(execution => FindStep(execution.StepId))
+                .DistinctBy(step => step.Id)
+                .ToArray();
 
         if (targetSteps.Length == 0)
         {
@@ -115,10 +135,24 @@ public abstract class StepBackedSetupStateNode : ISetupStateNode
         foreach (var step in targetSteps)
         {
             var result = await step.RepairAsync(context, cancellationToken);
-            executions.Add(new StepExecution(step.Id, "repair", result));
+            executions.Add(ConvertNonBlockingFailure(step, new StepExecution(step.Id, "repair", result)));
         }
 
         return BuildMutationResult(executions, RepairedHumanMessage);
+    }
+
+    public async Task<SetupNodeResult> UninstallAsync(SetupContext context, CancellationToken cancellationToken)
+    {
+        var executions = new List<StepExecution>();
+        foreach (var step in Enumerable.Reverse(_steps))
+        {
+            var result = step is IUninstallSetupStep uninstallable
+                ? await uninstallable.UninstallAsync(context, cancellationToken)
+                : StepResult.Warning($"{step.Name}: no requiere desinstalacion automatica.");
+            executions.Add(ConvertNonBlockingFailure(step, new StepExecution(step.Id, "uninstall", result)));
+        }
+
+        return BuildMutationResult(executions, $"{Name}: integraciones locales limpiadas.");
     }
 
     protected abstract string ReadyHumanMessage { get; }
@@ -199,8 +233,8 @@ public abstract class StepBackedSetupStateNode : ISetupStateNode
         var humanMessage = status switch
         {
             SetupNodeStatus.Ready => ReadyHumanMessage,
-            SetupNodeStatus.RepairRequired => RepairHumanMessage,
-            _ => PendingHumanMessage,
+            SetupNodeStatus.RepairRequired => FirstNonReadyMessage(executions) ?? RepairHumanMessage,
+            _ => FirstNonReadyMessage(executions) ?? PendingHumanMessage,
         };
 
         return new SetupNodeResult(Id, Name, status, humanMessage, BuildTechnicalMessage(executions), executions);
@@ -227,7 +261,7 @@ public abstract class StepBackedSetupStateNode : ISetupStateNode
         foreach (var step in _steps)
         {
             var result = await action(step, context, cancellationToken);
-            executions.Add(new StepExecution(step.Id, phase, result));
+            executions.Add(ConvertNonBlockingFailure(step, new StepExecution(step.Id, phase, result)));
         }
 
         return executions;
@@ -256,6 +290,35 @@ public abstract class StepBackedSetupStateNode : ISetupStateNode
     private static bool NeedsApply(StepExecution execution)
     {
         return execution.Result.IsWarning || execution.Result.IsMissing;
+    }
+
+    private static string UpdatePhaseFor(ISetupStep step, SetupNodeResult detectedState)
+    {
+        var detectedStep = detectedState.StepExecutions.FirstOrDefault(
+            execution => string.Equals(execution.StepId, step.Id, StringComparison.OrdinalIgnoreCase));
+        return detectedStep is not null && NeedsApply(detectedStep)
+            ? "install"
+            : "update";
+    }
+
+    private static StepExecution ConvertNonBlockingFailure(ISetupStep step, StepExecution execution)
+    {
+        if (step is INonBlockingSetupStep
+            && !execution.Result.Success
+            && !execution.Result.IsWarning)
+        {
+            return execution with { Result = execution.Result.AsWarning() };
+        }
+
+        return execution;
+    }
+
+    private static string? FirstNonReadyMessage(IEnumerable<StepExecution> executions)
+    {
+        return executions
+            .Select(execution => execution.Result)
+            .FirstOrDefault(result => !result.Success || result.IsWarning)
+            ?.Message;
     }
 
     private static SetupNodeStatus EvaluateDetectedStatus(IEnumerable<StepExecution> executions)

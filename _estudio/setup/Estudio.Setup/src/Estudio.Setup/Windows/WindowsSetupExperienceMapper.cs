@@ -7,45 +7,67 @@ public static class WindowsSetupExperienceMapper
 {
     public static IReadOnlyList<InstallerProgressBlock> CreateBlocks()
     {
+        return CreateBlocks(SetupMode.Install);
+    }
+
+    public static IReadOnlyList<InstallerProgressBlock> CreateBlocks(SetupMode mode)
+    {
         return new[]
         {
-            new InstallerProgressBlock("compiler-ready", "Preparando herramientas de programacion", "Preparando herramientas de programacion..."),
-            new InstallerProgressBlock("vscode-ready", "Preparando VS Code", "Preparando VS Code..."),
-            new InstallerProgressBlock("extension-ready", "Probando que todo funcione", "Instalando la extension y comprobando que VS Code quede listo..."),
-            new InstallerProgressBlock("github-ready", "Preparando tu copia en GitHub", "Preparando tu copia en GitHub..."),
-            new InstallerProgressBlock("workspace-ready", "Preparando tu carpeta de estudio", "Preparando tu carpeta de estudio..."),
-            new InstallerProgressBlock("exercises-ready", "Preparando ejercicios", "Preparando ejercicios..."),
+            CreateBlock(mode, "github-ready", "tu copia en GitHub", "Verificando tu sesion y tu copia personal..."),
+            CreateBlock(mode, "workspace-ready", "tu carpeta de estudio", "Creando el workspace real fuera del ZIP..."),
+            CreateBlock(mode, "vscode-ready", "VS Code", "Instalando y ajustando VS Code para estudiar..."),
+            CreateBlock(mode, "extension-ready", "el panel de ejercicios", "Instalando la extension local de Estudio..."),
+            CreateBlock(mode, "compiler-ready", "el compilador de C", "Instalando GCC/MSYS2 y herramientas de prueba..."),
+            CreateBlock(mode, "exercises-ready", "Exercism y ejercicios", "Validando Exercism, catalogos y ejercicios de C..."),
         };
     }
 
     public static void ApplyProgress(IReadOnlyList<InstallerProgressBlock> blocks, DesiredStateSetupProgressEvent progressEvent)
+    {
+        ApplyProgress(blocks, progressEvent, SetupMode.Install);
+    }
+
+    public static void ApplyProgress(IReadOnlyList<InstallerProgressBlock> blocks, DesiredStateSetupProgressEvent progressEvent, SetupMode mode)
     {
         switch (progressEvent)
         {
             case DesiredStateNodePhaseStarted started:
             {
                 var block = FindBlock(blocks, started.NodeId);
-                block.HumanMessage = started.Phase == "verify"
-                    ? "Probando que todo funcione..."
-                    : started.HumanMessage;
-                if (block.Status == SetupExecutionBlockStatus.Pending)
+                if (block is null)
                 {
-                    block.Status = SetupExecutionBlockStatus.Pending;
+                    break;
                 }
+
+                block.Status = SetupExecutionBlockStatus.Running;
+                block.HumanMessage = PhaseStartedMessage(mode, started.Phase, started.HumanMessage);
 
                 break;
             }
             case DesiredStateNodePhaseFinished finished:
             {
                 var block = FindBlock(blocks, finished.NodeId);
+                if (block is null)
+                {
+                    break;
+                }
+
                 block.HumanMessage = finished.Result.HumanMessage;
                 block.TechnicalMessage = SensitiveDataRedactor.Redact(finished.Result.TechnicalMessage);
-                block.Status = finished.Phase switch
+                var nextStatus = finished.Phase switch
                 {
                     "apply" when finished.Result.IsReady => SetupExecutionBlockStatus.Applied,
                     "repair" when finished.Result.IsReady => SetupExecutionBlockStatus.Repaired,
-                    _ => StatusFor(finished.Result.Status),
+                    _ => StatusFor(finished.Result.Status, mode, finished.Phase),
                 };
+
+                if (ShouldPreserveFailure(block.Status, finished.Phase, nextStatus))
+                {
+                    break;
+                }
+
+                block.Status = nextStatus;
                 break;
             }
         }
@@ -75,20 +97,77 @@ public static class WindowsSetupExperienceMapper
         return GuidedSolutionCatalog.ForBlock(block.Id)?.ActionUrl;
     }
 
-    private static InstallerProgressBlock FindBlock(IReadOnlyList<InstallerProgressBlock> blocks, string nodeId)
+    private static InstallerProgressBlock CreateBlock(SetupMode mode, string id, string subject, string installMessage)
     {
-        return blocks.First(block => string.Equals(block.Id, nodeId, StringComparison.OrdinalIgnoreCase));
+        var title = mode switch
+        {
+            SetupMode.Verify => $"Verificando {subject}",
+            SetupMode.Update => $"Actualizando {subject}",
+            SetupMode.Reinstall => $"Reinstalando {subject}",
+            SetupMode.Repair => $"Reparando {subject}",
+            SetupMode.Uninstall => $"Limpiando {subject}",
+            _ => id == "extension-ready"
+                ? $"Instalando {subject}"
+                : $"Preparando {subject}",
+        };
+
+        var message = mode switch
+        {
+            SetupMode.Verify => $"Comprobando {subject} sin cambiar tu sistema...",
+            SetupMode.Update => $"Revisando y actualizando {subject}...",
+            SetupMode.Reinstall => $"Reaplicando la configuracion de {subject}...",
+            SetupMode.Repair => $"Buscando como reparar {subject}...",
+            SetupMode.Uninstall => $"Quitando integraciones locales de {subject}...",
+            _ => installMessage,
+        };
+
+        return new InstallerProgressBlock(id, title, message);
     }
 
-    private static SetupExecutionBlockStatus StatusFor(SetupNodeStatus status)
+    private static InstallerProgressBlock? FindBlock(IReadOnlyList<InstallerProgressBlock> blocks, string nodeId)
+    {
+        return blocks.FirstOrDefault(block => string.Equals(block.Id, nodeId, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private static SetupExecutionBlockStatus StatusFor(SetupNodeStatus status, SetupMode mode, string phase)
     {
         return status switch
         {
             SetupNodeStatus.Ready => SetupExecutionBlockStatus.Ready,
-            SetupNodeStatus.ActionRequired => SetupExecutionBlockStatus.Pending,
+            SetupNodeStatus.ActionRequired => mode == SetupMode.Verify || phase == "verify"
+                ? SetupExecutionBlockStatus.Warning
+                : SetupExecutionBlockStatus.Pending,
             SetupNodeStatus.RepairRequired => SetupExecutionBlockStatus.Warning,
             SetupNodeStatus.Failed => SetupExecutionBlockStatus.Failed,
             _ => SetupExecutionBlockStatus.Failed,
         };
+    }
+
+    private static string PhaseStartedMessage(SetupMode mode, string phase, string fallback)
+    {
+        if (mode == SetupMode.Verify)
+        {
+            return phase switch
+            {
+                "detect" => "Revisando el estado actual...",
+                "plan" => "Interpretando el resultado...",
+                "verify" => "Comprobando que todo funcione...",
+                _ => fallback,
+            };
+        }
+
+        return fallback;
+    }
+
+    private static bool ShouldPreserveFailure(
+        SetupExecutionBlockStatus currentStatus,
+        string phase,
+        SetupExecutionBlockStatus nextStatus)
+    {
+        return currentStatus == SetupExecutionBlockStatus.Failed
+            && phase == "verify"
+            && nextStatus is not SetupExecutionBlockStatus.Ready
+                and not SetupExecutionBlockStatus.Applied
+                and not SetupExecutionBlockStatus.Repaired;
     }
 }

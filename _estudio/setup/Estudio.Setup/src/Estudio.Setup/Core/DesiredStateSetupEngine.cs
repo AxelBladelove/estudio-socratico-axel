@@ -13,16 +13,79 @@ public sealed class DesiredStateSetupEngine
 
     public async Task<DesiredStateSetupReport> RunAsync(SetupOptions options, CancellationToken cancellationToken)
     {
-        if (options.Mode is SetupMode.Package or SetupMode.Uninstall)
+        if (options.Mode is SetupMode.Package)
         {
             throw new InvalidOperationException($"Desired state setup no soporta el modo {options.Mode} todavia.");
         }
 
         await _progress.ReportAsync(new DesiredStateRunStarted(options.Mode), cancellationToken);
 
+        DesiredStateSetupReport report;
+        if (options.Mode == SetupMode.Uninstall)
+        {
+            report = await ExecuteUninstallAsync(options, cancellationToken);
+        }
+        else if (options.Mode == SetupMode.Reinstall)
+        {
+            report = await ExecuteReinstallAsync(options, cancellationToken);
+        }
+        else
+        {
+            report = await ExecuteMutationAsync(options, cancellationToken);
+        }
+
+        await _progress.ReportAsync(new DesiredStateRunFinished(report), cancellationToken);
+        return report;
+    }
+
+    private async Task<DesiredStateSetupReport> ExecuteUninstallAsync(SetupOptions options, CancellationToken cancellationToken)
+    {
         var context = new SetupContext(options);
         var reports = new List<DesiredStateNodeReport>();
         foreach (var node in SelectedNodes(options))
+        {
+            var detect = await RunNodePhaseAsync(
+                node,
+                "detect",
+                $"Revisando {node.Name.ToLowerInvariant()}...",
+                (setupContext, token) => node.DetectAsync(setupContext, token),
+                context,
+                cancellationToken);
+
+            var plan = new SetupNodePlan(
+                node.Id,
+                node.Name,
+                detect.Status,
+                $"Voy a limpiar las integraciones locales de {node.Name.ToLowerInvariant()}.",
+                detect.TechnicalMessage,
+                RequiresChanges: true,
+                ApplyActions: Array.Empty<SetupPlannedAction>(),
+                RepairActions: Array.Empty<SetupRepairAction>());
+
+            await _progress.ReportAsync(
+                new DesiredStateNodePhaseStarted(node.Id, node.Name, "plan", $"Planeando {node.Name.ToLowerInvariant()}..."),
+                cancellationToken);
+            await _progress.ReportAsync(new DesiredStateNodePhaseFinished(node.Id, node.Name, "plan", plan.ToResult()), cancellationToken);
+
+            var uninstall = await RunNodePhaseAsync(
+                node,
+                "uninstall",
+                plan.HumanMessage,
+                (setupContext, token) => node.UninstallAsync(setupContext, token),
+                context,
+                cancellationToken);
+
+            reports.Add(new DesiredStateNodeReport(node.Id, node.Name, detect, plan, "uninstall", uninstall, uninstall));
+        }
+
+        return new DesiredStateSetupReport(reports.All(node => node.ActionResult?.IsReady == true), reports);
+    }
+
+    private async Task<DesiredStateSetupReport> ExecuteMutationAsync(SetupOptions options, CancellationToken cancellationToken)
+    {
+        var context = new SetupContext(options);
+        var reports = new List<DesiredStateNodeReport>();
+        foreach (var node in SelectedNodes(options, reverseOverride: false))
         {
             var detect = await RunNodePhaseAsync(
                 node,
@@ -78,20 +141,43 @@ public sealed class DesiredStateSetupEngine
             reports.Add(new DesiredStateNodeReport(node.Id, node.Name, detect, plan, actionPhase, actionResult, verify));
         }
 
-        var report = new DesiredStateSetupReport(reports.All(node => node.VerifyResult.IsReady), reports);
-        await _progress.ReportAsync(new DesiredStateRunFinished(report), cancellationToken);
-        return report;
+        return new DesiredStateSetupReport(reports.All(node => node.VerifyResult.IsReady), reports);
     }
 
-    private IEnumerable<ISetupStateNode> SelectedNodes(SetupOptions options)
+    private async Task<DesiredStateSetupReport> ExecuteReinstallAsync(SetupOptions options, CancellationToken cancellationToken)
     {
-        if (options.OnlyStepIds is not { Count: > 0 })
+        var uninstallOptions = options with { Mode = SetupMode.Uninstall };
+        var uninstallReport = await ExecuteUninstallAsync(uninstallOptions, cancellationToken);
+        if (!uninstallReport.Success)
         {
-            return _nodes;
+            return uninstallReport;
         }
 
-        var selected = new HashSet<string>(options.OnlyStepIds, StringComparer.OrdinalIgnoreCase);
-        return _nodes.Where(node => selected.Contains(node.Id));
+        var installReport = await ExecuteMutationAsync(options, cancellationToken);
+
+        var combinedReports = new List<DesiredStateNodeReport>();
+        combinedReports.AddRange(uninstallReport.Nodes);
+        combinedReports.AddRange(installReport.Nodes);
+
+        return new DesiredStateSetupReport(installReport.Success, combinedReports);
+    }
+
+    private IEnumerable<ISetupStateNode> SelectedNodes(SetupOptions options, bool? reverseOverride = null)
+    {
+        IEnumerable<ISetupStateNode> nodes = _nodes;
+        if (options.OnlyStepIds is { Count: > 0 })
+        {
+            var selected = new HashSet<string>(options.OnlyStepIds, StringComparer.OrdinalIgnoreCase);
+            nodes = _nodes.Where(node => selected.Contains(node.Id));
+        }
+
+        bool reverse = reverseOverride ?? (options.Mode is SetupMode.Uninstall or SetupMode.Reinstall);
+        if (reverse)
+        {
+            return nodes.Reverse();
+        }
+
+        return nodes;
     }
 
     private static bool ShouldMutate(SetupMode mode, SetupNodePlan plan)

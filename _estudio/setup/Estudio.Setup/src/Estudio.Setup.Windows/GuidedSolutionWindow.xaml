@@ -6,8 +6,11 @@
         Height="520"
         WindowStartupLocation="CenterOwner"
         ResizeMode="NoResize"
-        Background="#F5F1E8">
-    <Grid Margin="24">
+        Icon="Assets/estudio.png"
+        Background="{StaticResource PanelBackgroundBrush}"
+        UseLayoutRounding="True"
+        SnapsToDevicePixels="True">
+    <Grid Margin="20">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
@@ -15,17 +18,41 @@
         </Grid.RowDefinitions>
 
         <StackPanel>
-            <TextBlock Text="{Binding Solution.Title}" FontSize="28" FontWeight="SemiBold" Foreground="#1C2B23" TextWrapping="Wrap" />
-            <TextBlock Margin="0,12,0,0" Text="{Binding Solution.Summary}" FontSize="16" Foreground="#4D5A53" TextWrapping="Wrap" />
+            <TextBlock Text="{Binding Solution.Title}"
+                       FontSize="26"
+                       FontWeight="SemiBold"
+                       Foreground="{StaticResource TextPrimaryBrush}"
+                       TextWrapping="Wrap" />
+            <TextBlock Margin="0,10,0,0"
+                       Text="{Binding Solution.Summary}"
+                       FontSize="15"
+                       LineHeight="22"
+                       Foreground="{StaticResource TextSecondaryBrush}"
+                       TextWrapping="Wrap" />
         </StackPanel>
 
-        <Border Grid.Row="1" Margin="0,24,0,24" Background="White" CornerRadius="20" Padding="22">
+        <Border Grid.Row="1"
+                Margin="0,22,0,22"
+                Background="{StaticResource CardBackgroundBrush}"
+                BorderBrush="{StaticResource BorderBrushSoft}"
+                BorderThickness="1"
+                CornerRadius="8"
+                Padding="18">
             <ScrollViewer VerticalScrollBarVisibility="Auto">
                 <ItemsControl ItemsSource="{Binding Solution.Steps}">
                     <ItemsControl.ItemTemplate>
                         <DataTemplate>
-                            <Border Margin="0,0,0,12" Background="#F7F3EC" CornerRadius="14" Padding="16">
-                                <TextBlock Text="{Binding}" FontSize="16" Foreground="#1C2B23" TextWrapping="Wrap" />
+                            <Border Margin="0,0,0,10"
+                                    Background="{StaticResource CardSoftBackgroundBrush}"
+                                    BorderBrush="{StaticResource BorderBrushSoft}"
+                                    BorderThickness="1"
+                                    CornerRadius="8"
+                                    Padding="14">
+                                <TextBlock Text="{Binding}"
+                                           FontSize="15"
+                                           LineHeight="22"
+                                           Foreground="{StaticResource TextPrimaryBrush}"
+                                           TextWrapping="Wrap" />
                             </Border>
                         </DataTemplate>
                     </ItemsControl.ItemTemplate>
@@ -39,18 +66,14 @@
                     Width="180"
                     Height="44"
                     Margin="0,0,12,0"
-                    Background="#2E6A4F"
-                    Foreground="White"
-                    BorderThickness="0"
+                    Style="{StaticResource PrimaryButtonStyle}"
                     Visibility="Collapsed"
                     DockPanel.Dock="Left" />
             <Button x:Name="CloseButton"
                     Content="Cerrar"
                     Width="140"
                     Height="44"
-                    Background="#E7E1D6"
-                    Foreground="#1C2B23"
-                    BorderBrush="Transparent"
+                    Style="{StaticResource SecondaryButtonStyle}"
                     DockPanel.Dock="Right" />
         </DockPanel>
     </Grid>

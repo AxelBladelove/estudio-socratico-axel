@@ -193,13 +193,14 @@ public sealed class ReleasePackager
     private static string BuildReadme(string version)
     {
         return $"""
-            Estudio Socratico Setup {version}
+            Estudio Socrático Setup {version}
 
             1. Doble clic en {SetupPackageLayout.InstallerExecutableFileName}.
-            2. El instalador creara tu workspace real en una carpeta limpia fuera de este ZIP.
-            3. La carpeta payload contiene el framework empaquetado, la extension VS Code y hashes de verificacion.
+            2. El instalador creará tu carpeta real de estudio fuera de este ZIP.
+            3. Al terminar, abre Estudio Socrático desde el botón final y empieza a usar F9 en VS Code.
 
-            Si abres el instalador desde terminal, sin argumentos hace verify automaticamente.
+            La carpeta payload contiene el framework empaquetado, la extensión de VS Code y hashes de verificación.
+            Desde terminal también puedes usar install, update, reinstall, repair, verify o uninstall.
             """;
     }
 

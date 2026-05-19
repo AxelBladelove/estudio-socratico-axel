@@ -24,7 +24,7 @@ public sealed class GitProjectUpdateStep : ISetupStep
 
     public Task<StepResult> InstallAsync(SetupContext context, CancellationToken cancellationToken)
     {
-        return VerifyAsync(context, cancellationToken);
+        return UpdateProjectAsync(cancellationToken);
     }
 
     public Task<StepResult> UpdateAsync(SetupContext context, CancellationToken cancellationToken)
@@ -67,10 +67,27 @@ public sealed class GitProjectUpdateStep : ISetupStep
             return StepResult.Fail($"Git: fetch upstream fallo. {FirstNonEmptyLine(fetch.StandardError, fetch.StandardOutput)}");
         }
 
-        var merge = await _commandRunner.RunAsync("git", "merge upstream/main", _workspaceExecution, cancellationToken);
-        if (!merge.IsSuccess)
+        var head = await _commandRunner.RunAsync("git", "rev-parse --verify HEAD", _workspaceExecution, cancellationToken);
+        if (!head.WasStarted)
         {
-            return StepResult.Fail($"Git: merge upstream/main fallo. {FirstNonEmptyLine(merge.StandardError, merge.StandardOutput)}");
+            return StepResult.Missing("Git: git no esta disponible para actualizar el proyecto.");
+        }
+
+        if (head.IsSuccess)
+        {
+            var merge = await _commandRunner.RunAsync("git", "merge upstream/main", _workspaceExecution, cancellationToken);
+            if (!merge.IsSuccess)
+            {
+                return StepResult.Fail($"Git: merge upstream/main fallo. {FirstNonEmptyLine(merge.StandardError, merge.StandardOutput)}");
+            }
+        }
+        else
+        {
+            var checkout = await _commandRunner.RunAsync("git", "checkout -B main upstream/main", _workspaceExecution, cancellationToken);
+            if (!checkout.IsSuccess)
+            {
+                return StepResult.Fail($"Git: no se pudo inicializar main desde upstream/main. {FirstNonEmptyLine(checkout.StandardError, checkout.StandardOutput)}");
+            }
         }
 
         var push = await _commandRunner.RunAsync("git", "push origin main", _workspaceExecution, cancellationToken);

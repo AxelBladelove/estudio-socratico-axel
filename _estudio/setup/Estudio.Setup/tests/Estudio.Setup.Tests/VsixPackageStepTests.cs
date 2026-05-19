@@ -25,8 +25,16 @@ public class VsixPackageStepTests
     {
         var root = MakeWorkspaceWithExtensionProject();
         var packagedVsix = VsixExtensionPaths.ResolvePackagedVsixPath(root);
-        await File.WriteAllTextAsync(packagedVsix, "packaged vsix");
-        var runner = new QueueCommandRunner(CommandResult.Success("ci"), CommandResult.Success("package"));
+        var runner = new QueueCommandRunner(
+            (fileName, args) =>
+            {
+                if (fileName == "npm" && args.Contains("run package"))
+                {
+                    File.WriteAllText(packagedVsix, "packaged vsix");
+                }
+            },
+            CommandResult.Success("ci"),
+            CommandResult.Success("package"));
         var step = new VsixPackageStep(root, runner);
 
         var result = await step.InstallAsync(new SetupContext(new SetupOptions(SetupMode.Install)), CancellationToken.None);
@@ -93,9 +101,15 @@ public class VsixPackageStepTests
     {
         private readonly Queue<CommandResult> _results;
         private readonly List<(string FileName, string Arguments)> _calls = new();
+        private readonly Action<string, string>? _callback;
 
-        public QueueCommandRunner(params CommandResult[] results)
+        public QueueCommandRunner(params CommandResult[] results) : this(null, results)
         {
+        }
+
+        public QueueCommandRunner(Action<string, string>? callback, params CommandResult[] results)
+        {
+            _callback = callback;
             _results = new Queue<CommandResult>(results);
         }
 
@@ -104,6 +118,7 @@ public class VsixPackageStepTests
         public Task<CommandResult> RunAsync(string fileName, string arguments, CommandExecutionOptions executionOptions, CancellationToken cancellationToken)
         {
             _calls.Add((fileName, arguments));
+            _callback?.Invoke(fileName, arguments);
             return Task.FromResult(_results.Dequeue());
         }
     }

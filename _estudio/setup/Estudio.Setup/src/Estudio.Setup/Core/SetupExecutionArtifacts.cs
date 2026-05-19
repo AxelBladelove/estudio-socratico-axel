@@ -49,6 +49,7 @@ public enum SetupExecutionBlockStatus
     Ready,
     Applied,
     Repaired,
+    Running,
     Pending,
     Warning,
     Failed,

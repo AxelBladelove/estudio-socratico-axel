@@ -65,6 +65,112 @@ public sealed class WindowsSetupSessionTests
     }
 
     [Fact]
+    public async Task StartInstallationAsync_resets_running_state_when_backend_throws()
+    {
+        var session = new WindowsSetupSession(
+            baselineOptions: new SetupOptions(SetupMode.Verify),
+            currentDirectoryProvider: () => TestPaths.CurrentDirectory,
+            commandRunnerFactory: () => new NoopCommandRunner(),
+            runDesiredStateAsync: (_, _, _, _, _, _) => throw new InvalidOperationException("backend exploded"),
+            userProfileProvider: () => TestPaths.UserProfile);
+        session.UseInstallationFolder(TestPaths.WorkspaceRoot);
+
+        await Assert.ThrowsAsync<InvalidOperationException>(
+            () => session.StartInstallationAsync(SetupMode.Verify, CancellationToken.None));
+
+        Assert.False(session.IsRunning);
+        Assert.True(session.CanStartInstallation);
+    }
+
+    [Fact]
+    public async Task Verify_run_surfaces_action_required_as_finished_issue_with_specific_help()
+    {
+        var actionRequired = new SetupNodeResult(
+            "exercises-ready",
+            "tus ejercicios",
+            SetupNodeStatus.ActionRequired,
+            "Exercism: falta token. Abre la pagina del token.",
+            "exercism-c-track.verify: falta token",
+            Array.Empty<StepExecution>());
+        var session = new WindowsSetupSession(
+            baselineOptions: new SetupOptions(SetupMode.Verify),
+            currentDirectoryProvider: () => TestPaths.CurrentDirectory,
+            commandRunnerFactory: () => new NoopCommandRunner(),
+            runDesiredStateAsync: async (options, workspaceRoot, alias, commandRunner, progress, cancellationToken) =>
+            {
+                await progress.ReportAsync(new DesiredStateRunStarted(options.Mode), cancellationToken);
+                await progress.ReportAsync(new DesiredStateNodePhaseFinished(
+                    "exercises-ready",
+                    "tus ejercicios",
+                    "verify",
+                    actionRequired), cancellationToken);
+
+                var plan = new SetupNodePlan(
+                    "exercises-ready",
+                    "tus ejercicios",
+                    SetupNodeStatus.ActionRequired,
+                    actionRequired.HumanMessage,
+                    actionRequired.TechnicalMessage,
+                    RequiresChanges: false,
+                    ApplyActions: Array.Empty<SetupPlannedAction>(),
+                    RepairActions: Array.Empty<SetupRepairAction>());
+                var report = new DesiredStateSetupReport(
+                    Success: false,
+                    Nodes: new[]
+                    {
+                        new DesiredStateNodeReport(
+                            "exercises-ready",
+                            "tus ejercicios",
+                            actionRequired,
+                            plan,
+                            ActionPhase: null,
+                            ActionResult: null,
+                            actionRequired),
+                    });
+
+                return new DesiredStateSetupRunArtifacts(report, "state.json", "setup.log", "setup-report.md", alias);
+            },
+            userProfileProvider: () => TestPaths.UserProfile);
+        session.UseInstallationFolder(TestPaths.WorkspaceRoot);
+
+        await session.StartInstallationAsync(SetupMode.Verify, CancellationToken.None);
+
+        var block = session.ProgressBlocks.First(entry => entry.Id == "exercises-ready");
+        Assert.False(session.IsRunning);
+        Assert.True(session.IsPreparingScreen);
+        Assert.True(session.HasFailures);
+        Assert.StartsWith("Verificando", block.Title, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(SetupExecutionBlockStatus.Warning, block.Status);
+        Assert.Contains("falta token", block.HumanMessage, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal("Verificacion incompleta", session.PreparingPrimaryActionText);
+        Assert.Contains("falta token", session.StatusHeadline, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("requiere atencion", session.StatusBody, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("Preparando", session.StatusHeadline, StringComparison.OrdinalIgnoreCase);
+        Assert.True(session.CanGoBack);
+
+        session.GoBack();
+
+        Assert.True(session.IsAccountsScreen);
+        Assert.Equal(SetupMode.Verify, session.SelectedMode);
+    }
+
+    [Fact]
+    public async Task ReportAsync_ignores_unknown_future_blocks_instead_of_throwing()
+    {
+        var session = new WindowsSetupSession(
+            baselineOptions: new SetupOptions(SetupMode.Verify),
+            currentDirectoryProvider: () => TestPaths.CurrentDirectory,
+            commandRunnerFactory: () => new NoopCommandRunner(),
+            userProfileProvider: () => TestPaths.UserProfile);
+
+        await session.ReportAsync(
+            new DesiredStateNodePhaseStarted("future-ready", "futuro", "detect", "Detectando futuro..."),
+            CancellationToken.None);
+
+        Assert.DoesNotContain(session.ProgressBlocks, block => block.Id == "future-ready");
+    }
+
+    [Fact]
     public async Task InitializeAsync_refreshes_existing_github_and_exercism_state()
     {
         var session = new WindowsSetupSession(
@@ -92,7 +198,7 @@ public sealed class WindowsSetupSessionTests
         Assert.True(session.IsGitHubConnected);
         Assert.Equal("GitHub conectado", session.GitHubCardTitle);
         Assert.Contains("@AxelBladelove", session.GitHubCardSubtitle, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("Confirma esta cuenta", session.GitHubStatus, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Usaré @AxelBladelove", session.GitHubStatus, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("ya están listos", session.ExercismStatus, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -194,59 +300,122 @@ public sealed class WindowsSetupSessionTests
     }
 
     [Fact]
-    public async Task ConnectGitHubAsync_reports_human_error_when_terminal_cannot_be_opened()
+    public async Task ConnectGitHubAsync_uses_web_flow_inside_app_without_terminal()
+    {
+        var runner = new ScriptedCommandRunner((fileName, arguments) => (fileName, arguments) switch
+        {
+            ("gh", "auth login --web --clipboard --hostname github.com --git-protocol https") => CommandResult.Success("Logged in"),
+            ("gh", "auth status") => CommandResult.Success("Logged in to github.com"),
+            ("gh", "auth status --json hosts") => CommandResult.Success(
+                """
+                {"hosts":{"github.com":[{"state":"success","active":true,"host":"github.com","login":"CuentaNueva"}]}}
+                """),
+            ("gh", "api user") => CommandResult.Success(
+                """
+                {"login":"CuentaNueva"}
+                """),
+            _ => CommandResult.NotFound(fileName),
+        });
+        var session = new WindowsSetupSession(
+            baselineOptions: new SetupOptions(SetupMode.Verify),
+            currentDirectoryProvider: () => TestPaths.CurrentDirectory,
+            commandRunnerFactory: () => runner,
+            userProfileProvider: () => TestPaths.UserProfile);
+
+        await session.ConnectGitHubAsync(CancellationToken.None);
+
+        Assert.False(session.HasGitHubActionError);
+        Assert.True(session.IsGitHubConnected);
+        Assert.Contains("@CuentaNueva", session.GitHubCardSubtitle, StringComparison.OrdinalIgnoreCase);
+        var loginCall = Assert.Single(runner.Executions, call => call.Arguments.Contains("auth login", StringComparison.Ordinal));
+        Assert.Null(loginCall.Options.StandardInput);
+        Assert.NotNull(loginCall.Options.Timeout);
+    }
+
+    [Fact]
+    public async Task RefreshAccountsAsync_does_not_poll_while_github_login_is_waiting_for_browser()
+    {
+        var runner = new BlockingGitHubLoginRunner();
+        var session = new WindowsSetupSession(
+            baselineOptions: new SetupOptions(SetupMode.Verify),
+            currentDirectoryProvider: () => TestPaths.CurrentDirectory,
+            commandRunnerFactory: () => runner,
+            userProfileProvider: () => TestPaths.UserProfile);
+
+        var loginTask = session.ConnectGitHubAsync(CancellationToken.None);
+        await runner.LoginStarted.Task.WaitAsync(TimeSpan.FromSeconds(2));
+
+        Assert.True(session.IsGitHubBusy);
+        Assert.Contains("navegador", session.GitHubStatus, StringComparison.OrdinalIgnoreCase);
+
+        await session.RefreshAccountsAsync(CancellationToken.None, allowExternalGuidance: false);
+
+        Assert.DoesNotContain(runner.Calls, call => call == ("gh", "auth status"));
+
+        runner.CompleteLogin();
+        await loginTask.WaitAsync(TimeSpan.FromSeconds(2));
+    }
+
+    [Fact]
+    public async Task ChangeGitHubAccountAsync_logs_out_current_account_and_runs_web_login()
+    {
+        var runnerPhase = 0;
+        var runner = new ScriptedCommandRunner((fileName, arguments) => (fileName, arguments) switch
+        {
+            ("gh", "auth status") => CommandResult.Success("Logged in to github.com"),
+            ("gh", "auth status --json hosts") => CommandResult.Success(
+                """
+                {"hosts":{"github.com":[{"active":true,"login":"AxelBladelove"}]}}
+                """),
+            ("gh", "api user") when runnerPhase == 0 => CommandResult.Success(
+                """
+                {"login":"AxelBladelove"}
+                """),
+            ("gh", "auth logout --hostname github.com --user AxelBladelove") => CommandResult.Success("logged out"),
+            ("gh", "auth login --web --clipboard --hostname github.com --git-protocol https") => CommandResult.Success("logged in"),
+            ("gh", "api user") => CommandResult.Success(
+                """
+                {"login":"CuentaNueva"}
+                """),
+            ("exercism", "configure --show") => CommandResult.Success("There is no token configured"),
+            _ => CommandResult.NotFound(fileName),
+        });
+        var session = new WindowsSetupSession(
+            baselineOptions: new SetupOptions(SetupMode.Verify),
+            currentDirectoryProvider: () => TestPaths.CurrentDirectory,
+            commandRunnerFactory: () => runner,
+            userProfileProvider: () => TestPaths.UserProfile);
+
+        await session.InitializeAsync(CancellationToken.None);
+        runnerPhase = 1;
+
+        var changed = await session.ChangeGitHubAccountAsync(CancellationToken.None);
+
+        Assert.True(changed);
+        Assert.Contains(runner.Calls, call => call == ("gh", "auth logout --hostname github.com --user AxelBladelove"));
+        Assert.Contains(runner.Calls, call => call == ("gh", "auth login --web --clipboard --hostname github.com --git-protocol https"));
+        Assert.DoesNotContain(runner.Calls, call => call.FileName.Equals("cmd.exe", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("@CuentaNueva", session.GitHubCardSubtitle, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SelectMode_allows_verify_and_uninstall_without_account_readiness()
     {
         var session = new WindowsSetupSession(
             baselineOptions: new SetupOptions(SetupMode.Verify),
             currentDirectoryProvider: () => TestPaths.CurrentDirectory,
             commandRunnerFactory: () => new NoopCommandRunner(),
-            interactiveCommandLauncher: _ => "launcher failed",
             userProfileProvider: () => TestPaths.UserProfile);
 
-        await session.ConnectGitHubAsync(CancellationToken.None);
+        session.SelectMode(SetupMode.Verify);
 
-        Assert.True(session.HasGitHubActionError);
-        Assert.Equal("No pude abrir GitHub automáticamente.", session.GitHubActionErrorHeadline);
-        Assert.Contains("intentar de nuevo", session.GitHubActionErrorBody, StringComparison.OrdinalIgnoreCase);
-    }
+        Assert.True(session.CanStartInstallation);
+        Assert.Equal("Verificar instalación", session.SelectedModeActionText);
 
-    [Fact]
-    public async Task StartGitHubReLoginInTerminal_uses_valid_logout_command_without_yes_flag()
-    {
-        string? launchedCommand = null;
-        var session = new WindowsSetupSession(
-            baselineOptions: new SetupOptions(SetupMode.Verify),
-            currentDirectoryProvider: () => TestPaths.CurrentDirectory,
-            commandRunnerFactory: () => new ScriptedCommandRunner((fileName, arguments) => (fileName, arguments) switch
-            {
-                ("gh", "auth status") => CommandResult.Success("Logged in to github.com"),
-                ("gh", "auth status --json hosts") => CommandResult.Success(
-                    """
-                    {"hosts":{"github.com":[{"active":true,"login":"AxelBladelove"}]}}
-                    """),
-                ("gh", "api user") => CommandResult.Success(
-                    """
-                    {"login":"AxelBladelove"}
-                    """),
-                ("exercism", "configure --show") => CommandResult.Success("There is no token configured"),
-                _ => CommandResult.NotFound(fileName),
-            }),
-            interactiveCommandLauncher: command =>
-            {
-                launchedCommand = command;
-                return null;
-            },
-            userProfileProvider: () => TestPaths.UserProfile);
+        session.SelectMode(SetupMode.Uninstall);
 
-        await session.InitializeAsync(CancellationToken.None);
-
-        var started = session.StartGitHubReLoginInTerminal();
-
-        Assert.True(started);
-        Assert.NotNull(launchedCommand);
-        Assert.Contains("gh auth logout --hostname github.com --user AxelBladelove", launchedCommand, StringComparison.Ordinal);
-        Assert.Contains("gh auth login --web --hostname github.com --git-protocol https", launchedCommand, StringComparison.Ordinal);
-        Assert.DoesNotContain("--yes", launchedCommand, StringComparison.Ordinal);
+        Assert.True(session.CanStartInstallation);
+        Assert.Equal("Desinstalar Estudio", session.SelectedModeActionText);
     }
 
     [Fact]
@@ -299,6 +468,7 @@ public sealed class WindowsSetupSessionTests
     {
         private readonly Func<string, string, CommandResult> _handler;
         public List<(string FileName, string Arguments)> Calls { get; } = new();
+        public List<(string FileName, string Arguments, CommandExecutionOptions Options)> Executions { get; } = new();
 
         public ScriptedCommandRunner(Func<string, string, CommandResult> handler)
         {
@@ -308,7 +478,45 @@ public sealed class WindowsSetupSessionTests
         public Task<CommandResult> RunAsync(string fileName, string arguments, CommandExecutionOptions executionOptions, CancellationToken cancellationToken)
         {
             Calls.Add((fileName, arguments));
+            Executions.Add((fileName, arguments, executionOptions));
             return Task.FromResult(_handler(fileName, arguments));
+        }
+    }
+
+    private sealed class BlockingGitHubLoginRunner : ICommandRunner
+    {
+        private readonly TaskCompletionSource<CommandResult> _loginCompleted = new();
+
+        public TaskCompletionSource<bool> LoginStarted { get; } = new();
+        public List<(string FileName, string Arguments)> Calls { get; } = new();
+
+        public Task<CommandResult> RunAsync(string fileName, string arguments, CommandExecutionOptions executionOptions, CancellationToken cancellationToken)
+        {
+            Calls.Add((fileName, arguments));
+            if ((fileName, arguments) == ("gh", "auth login --web --clipboard --hostname github.com --git-protocol https"))
+            {
+                LoginStarted.TrySetResult(true);
+                return _loginCompleted.Task;
+            }
+
+            return (fileName, arguments) switch
+            {
+                ("gh", "auth status") => Task.FromResult(CommandResult.Success("Logged in to github.com")),
+                ("gh", "auth status --json hosts") => Task.FromResult(CommandResult.Success(
+                    """
+                    {"hosts":{"github.com":[{"state":"success","active":true,"host":"github.com","login":"CuentaNueva"}]}}
+                    """)),
+                ("gh", "api user") => Task.FromResult(CommandResult.Success(
+                    """
+                    {"login":"CuentaNueva"}
+                    """)),
+                _ => Task.FromResult(CommandResult.NotFound(fileName)),
+            };
+        }
+
+        public void CompleteLogin()
+        {
+            _loginCompleted.TrySetResult(CommandResult.Success("Logged in"));
         }
     }
 

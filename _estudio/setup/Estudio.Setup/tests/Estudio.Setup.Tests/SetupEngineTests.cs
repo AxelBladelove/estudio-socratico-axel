@@ -114,7 +114,7 @@ public class SetupEngineTests
         var report = await engine.RunAsync(new SetupOptions(SetupMode.Reinstall), CancellationToken.None);
 
         Assert.True(report.Success);
-        Assert.Equal(new[] { "vscode-extension.detect", "vscode-extension.repair", "vscode-extension.verify" }, step.Calls);
+        Assert.Equal(new[] { "vscode-extension.detect", "vscode-extension.detect", "vscode-extension.repair", "vscode-extension.verify" }, step.Calls);
         Assert.Contains(report.Steps, step => step.StepId == "vscode-extension" && step.Phase == "reinstall");
     }
 
@@ -513,6 +513,89 @@ public class SetupEngineTests
             }
 
             return result.IsMissing ? "missing" : "failed";
+        }
+    }
+
+    [Fact]
+    public async Task Uninstall_mode_reverses_step_execution_order()
+    {
+        var callLog = new List<string>();
+        var first = new RecordingCustomStep("first", callLog);
+        var second = new RecordingCustomStep("second", callLog);
+        var engine = new SetupEngine(new[] { first, second });
+
+        var report = await engine.RunAsync(new SetupOptions(SetupMode.Uninstall), CancellationToken.None);
+
+        Assert.True(report.Success);
+        Assert.Equal(new[] { "second.detect", "second.uninstall", "first.detect", "first.uninstall" }, callLog);
+    }
+
+    [Fact]
+    public async Task Reinstall_mode_runs_uninstall_reversed_then_mutation_forward()
+    {
+        var callLog = new List<string>();
+        var first = new RecordingCustomStep("first", callLog);
+        var second = new RecordingCustomStep("second", callLog);
+        var engine = new SetupEngine(new[] { first, second });
+
+        var report = await engine.RunAsync(new SetupOptions(SetupMode.Reinstall), CancellationToken.None);
+
+        Assert.True(report.Success);
+        Assert.Equal(new[] 
+        { 
+            "second.detect", "second.uninstall", "first.detect", "first.uninstall",
+            "first.detect", "first.repair", "first.verify", "second.detect", "second.repair", "second.verify"
+        }, callLog);
+    }
+
+    private sealed class RecordingCustomStep : ISetupStep, IUninstallSetupStep
+    {
+        private readonly List<string> _callLog;
+
+        public RecordingCustomStep(string id, List<string> callLog)
+        {
+            Id = id;
+            Name = id;
+            _callLog = callLog;
+        }
+
+        public string Id { get; }
+        public string Name { get; }
+
+        public Task<StepResult> DetectAsync(SetupContext context, CancellationToken cancellationToken)
+        {
+            _callLog.Add($"{Id}.detect");
+            return Task.FromResult(StepResult.Ok("detected"));
+        }
+
+        public Task<StepResult> InstallAsync(SetupContext context, CancellationToken cancellationToken)
+        {
+            _callLog.Add($"{Id}.install");
+            return Task.FromResult(StepResult.Ok("installed"));
+        }
+
+        public Task<StepResult> UpdateAsync(SetupContext context, CancellationToken cancellationToken)
+        {
+            _callLog.Add($"{Id}.update");
+            return Task.FromResult(StepResult.Ok("updated"));
+        }
+
+        public Task<StepResult> RepairAsync(SetupContext context, CancellationToken cancellationToken)
+        {
+            _callLog.Add($"{Id}.repair");
+            return Task.FromResult(StepResult.Ok("repaired"));
+        }
+
+        public Task<StepResult> VerifyAsync(SetupContext context, CancellationToken cancellationToken)
+        {
+            _callLog.Add($"{Id}.verify");
+            return Task.FromResult(StepResult.Ok("verified"));
+        }
+
+        public Task<StepResult> UninstallAsync(SetupContext context, CancellationToken cancellationToken)
+        {
+            _callLog.Add($"{Id}.uninstall");
+            return Task.FromResult(StepResult.Ok("uninstalled"));
         }
     }
 }

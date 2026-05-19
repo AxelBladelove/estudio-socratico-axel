@@ -5,6 +5,25 @@
 
 #define ESTUDIO_MAX_PATH (MAX_PATH * 4)
 
+static int ensure_visible_console(void)
+{
+    if (GetConsoleWindow() != NULL) {
+        return 0;
+    }
+
+    FreeConsole();
+    if (!AllocConsole()) {
+        fprintf(stderr, "[ERROR] No se pudo crear una consola visible para ejecutar el programa.\n");
+        return 1;
+    }
+
+    ShowWindow(GetConsoleWindow(), SW_SHOWNORMAL);
+    freopen("CONOUT$", "w", stdout);
+    freopen("CONOUT$", "w", stderr);
+    freopen("CONIN$", "r", stdin);
+    return 0;
+}
+
 static int build_latest_path(char *buffer, size_t buffer_size)
 {
     DWORD length = GetModuleFileNameA(NULL, buffer, (DWORD)buffer_size);
@@ -317,6 +336,10 @@ int main(int argc, char **argv)
     LARGE_INTEGER end_time;
     LARGE_INTEGER frequency;
     DWORD exit_code = 1;
+
+    if (ensure_visible_console() != 0) {
+        return 1;
+    }
 
     SetConsoleOutputCP(437);
     SetConsoleCP(437);

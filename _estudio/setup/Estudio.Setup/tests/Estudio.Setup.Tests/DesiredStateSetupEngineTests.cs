@@ -123,6 +123,26 @@ public sealed class DesiredStateSetupEngineTests
         Assert.Equal("repair", Assert.Single(report.Nodes).ActionPhase);
     }
 
+    [Fact]
+    public async Task RunAsync_uninstalls_nodes_without_final_verify()
+    {
+        var node = new ScriptedNode(
+            id: "vscode-ready",
+            name: "vscode",
+            detect: Ready("vscode-ready", "vscode", "VS Code ya esta listo."),
+            plan: ReadyPlan("vscode-ready", "vscode", "VS Code ya esta listo."),
+            uninstall: Ready("vscode-ready", "vscode", "Integraciones locales de VS Code limpiadas."),
+            verify: Failed("vscode-ready", "vscode", "La verificacion no debe ejecutarse."));
+        var engine = new DesiredStateSetupEngine(new[] { node });
+
+        var report = await engine.RunAsync(new SetupOptions(SetupMode.Uninstall), CancellationToken.None);
+
+        Assert.True(report.Success);
+        Assert.Equal(1, node.UninstallCalls);
+        Assert.Equal(0, node.VerifyCalls);
+        Assert.Equal("uninstall", Assert.Single(report.Nodes).ActionPhase);
+    }
+
     private static SetupNodeResult Ready(string nodeId, string nodeName, string humanMessage)
     {
         return new SetupNodeResult(nodeId, nodeName, SetupNodeStatus.Ready, humanMessage, $"{nodeId}: ok", Array.Empty<StepExecution>());
@@ -162,6 +182,7 @@ public sealed class DesiredStateSetupEngineTests
         private readonly SetupNodePlan _plan;
         private readonly SetupNodeResult _apply;
         private readonly SetupNodeResult _repair;
+        private readonly SetupNodeResult _uninstall;
         private readonly SetupNodeResult _verify;
 
         public ScriptedNode(
@@ -171,6 +192,7 @@ public sealed class DesiredStateSetupEngineTests
             SetupNodePlan plan,
             SetupNodeResult? apply = null,
             SetupNodeResult? repair = null,
+            SetupNodeResult? uninstall = null,
             SetupNodeResult? verify = null)
         {
             Id = id;
@@ -179,6 +201,7 @@ public sealed class DesiredStateSetupEngineTests
             _plan = plan;
             _apply = apply ?? detect;
             _repair = repair ?? detect;
+            _uninstall = uninstall ?? detect;
             _verify = verify ?? detect;
         }
 
@@ -186,6 +209,7 @@ public sealed class DesiredStateSetupEngineTests
         public string Name { get; }
         public int ApplyCalls { get; private set; }
         public int RepairCalls { get; private set; }
+        public int UninstallCalls { get; private set; }
         public int VerifyCalls { get; private set; }
 
         public Task<SetupNodeResult> DetectAsync(SetupContext context, CancellationToken cancellationToken)
@@ -214,6 +238,75 @@ public sealed class DesiredStateSetupEngineTests
         {
             RepairCalls++;
             return Task.FromResult(_repair);
+        }
+
+        public Task<SetupNodeResult> UninstallAsync(SetupContext context, CancellationToken cancellationToken)
+        {
+            UninstallCalls++;
+            return Task.FromResult(_uninstall);
+        }
+    }
+
+    [Fact]
+    public async Task RunAsync_uninstall_mode_runs_uninstalls_in_reversed_order()
+    {
+        var callLog = new List<string>();
+        var first = new OrderRecordingNode("first", callLog);
+        var second = new OrderRecordingNode("second", callLog);
+        var engine = new DesiredStateSetupEngine(new[] { first, second });
+
+        var report = await engine.RunAsync(new SetupOptions(SetupMode.Uninstall), CancellationToken.None);
+
+        Assert.True(report.Success);
+        Assert.Equal(new[] { "second.uninstall", "first.uninstall" }, callLog);
+    }
+
+    private sealed class OrderRecordingNode : ISetupStateNode
+    {
+        private readonly List<string> _callLog;
+
+        public OrderRecordingNode(string id, List<string> callLog)
+        {
+            Id = id;
+            Name = id;
+            _callLog = callLog;
+        }
+
+        public string Id { get; }
+        public string Name { get; }
+
+        public Task<SetupNodeResult> DetectAsync(SetupContext context, CancellationToken cancellationToken)
+        {
+            return Task.FromResult(Ready(Id, Name, "detected"));
+        }
+
+        public Task<SetupNodePlan> PlanAsync(SetupContext context, SetupNodeResult detectedState, CancellationToken cancellationToken)
+        {
+            return Task.FromResult(ReadyPlan(Id, Name, "ready"));
+        }
+
+        public Task<SetupNodeResult> ApplyAsync(SetupContext context, SetupNodePlan plan, CancellationToken cancellationToken)
+        {
+            _callLog.Add($"{Id}.apply");
+            return Task.FromResult(Ready(Id, Name, "applied"));
+        }
+
+        public Task<SetupNodeResult> VerifyAsync(SetupContext context, CancellationToken cancellationToken)
+        {
+            _callLog.Add($"{Id}.verify");
+            return Task.FromResult(Ready(Id, Name, "verified"));
+        }
+
+        public Task<SetupNodeResult> RepairAsync(SetupContext context, SetupRepairAction repairAction, CancellationToken cancellationToken)
+        {
+            _callLog.Add($"{Id}.repair");
+            return Task.FromResult(Ready(Id, Name, "repaired"));
+        }
+
+        public Task<SetupNodeResult> UninstallAsync(SetupContext context, CancellationToken cancellationToken)
+        {
+            _callLog.Add($"{Id}.uninstall");
+            return Task.FromResult(Ready(Id, Name, "uninstalled"));
         }
     }
 }

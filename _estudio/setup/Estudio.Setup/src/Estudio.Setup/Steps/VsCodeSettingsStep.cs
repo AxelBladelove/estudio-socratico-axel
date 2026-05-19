@@ -95,11 +95,7 @@ public sealed class VsCodeSettingsStep : ISetupStep, IUninstallSetupStep
         settings["estudioSocratico.alias"] = _alias;
         settings["estudioSocratico.configPath"] = _configPath;
 
-        Directory.CreateDirectory(Path.GetDirectoryName(_settingsPath)!);
-        await File.WriteAllTextAsync(
-            _settingsPath,
-            settings.ToJsonString(WriteOptions),
-            cancellationToken);
+        await WriteJsonAtomicallyAsync(_settingsPath, settings, cancellationToken);
 
         return StepResult.Ok($"VS Code: settings actualizados en {_settingsPath}.");
     }
@@ -157,10 +153,7 @@ public sealed class VsCodeSettingsStep : ISetupStep, IUninstallSetupStep
         }
 
         BackupExistingSettings();
-        await File.WriteAllTextAsync(
-            _settingsPath,
-            settings.ToJsonString(WriteOptions),
-            cancellationToken);
+        await WriteJsonAtomicallyAsync(_settingsPath, settings, cancellationToken);
 
         return StepResult.Ok($"VS Code: claves de Estudio Socratico removidas de {_settingsPath}.");
     }
@@ -231,5 +224,32 @@ public sealed class VsCodeSettingsStep : ISetupStep, IUninstallSetupStep
         }
 
         return HasValue(profile, "path", PowerShellPath);
+    }
+
+    private async Task WriteJsonAtomicallyAsync(string path, JsonObject settings, CancellationToken cancellationToken)
+    {
+        var directory = Path.GetDirectoryName(path)!;
+        Directory.CreateDirectory(directory);
+
+        var tempPath = Path.Combine(directory, $".{Path.GetFileName(path)}.{Guid.NewGuid():N}.tmp");
+        try
+        {
+            await File.WriteAllTextAsync(tempPath, settings.ToJsonString(WriteOptions), cancellationToken);
+            File.Move(tempPath, path, overwrite: true);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                try
+                {
+                    File.Delete(tempPath);
+                }
+                catch
+                {
+                    // Ignorar errores de eliminacion silenciosamente
+                }
+            }
+        }
     }
 }

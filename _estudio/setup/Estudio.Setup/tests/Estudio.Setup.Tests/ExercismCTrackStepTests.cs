@@ -49,6 +49,27 @@ public sealed class ExercismCTrackStepTests
         Assert.Equal(("exercism", "prepare"), runner.Calls[2]);
         Assert.Equal(("exercism", "download --track c --exercise hello-world"), runner.Calls[3]);
         Assert.DoesNotContain(token, result.Message);
+        Assert.All(runner.Executions, call => Assert.Equal(ExercismCTrackStep.CommandTimeout, call.Options.Timeout));
+    }
+
+    [Fact]
+    public async Task InstallAsync_surfaces_prepare_timeout_instead_of_hanging()
+    {
+        var runner = new QueueCommandRunner(
+            CommandResult.Success("Token: (-t, --token) configured-token"),
+            CommandResult.Failure(124, string.Empty, "exercism tardo demasiado y fue detenido por el instalador."));
+        var step = new ExercismCTrackStep(
+            runner,
+            workspacePath: @"C:\Users\Ada\Exercism",
+            tokenProvider: () => string.Empty,
+            openUrl: _ => { });
+
+        var result = await step.InstallAsync(new SetupContext(new SetupOptions(SetupMode.Install)), CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Contains("tardo demasiado", result.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(("exercism", "prepare"), runner.Calls[1]);
+        Assert.Equal(ExercismCTrackStep.CommandTimeout, runner.Executions[1].Options.Timeout);
     }
 
     [Fact]
@@ -96,6 +117,7 @@ public sealed class ExercismCTrackStepTests
     {
         private readonly Queue<CommandResult> _results;
         private readonly List<(string FileName, string Arguments)> _calls = new();
+        private readonly List<(string FileName, string Arguments, CommandExecutionOptions Options)> _executions = new();
 
         public QueueCommandRunner(params CommandResult[] results)
         {
@@ -103,10 +125,12 @@ public sealed class ExercismCTrackStepTests
         }
 
         public IReadOnlyList<(string FileName, string Arguments)> Calls => _calls;
+        public IReadOnlyList<(string FileName, string Arguments, CommandExecutionOptions Options)> Executions => _executions;
 
         public Task<CommandResult> RunAsync(string fileName, string arguments, CommandExecutionOptions executionOptions, CancellationToken cancellationToken)
         {
             _calls.Add((fileName, arguments));
+            _executions.Add((fileName, arguments, executionOptions));
             return Task.FromResult(_results.Dequeue());
         }
     }
